@@ -7,7 +7,7 @@ toolchain go1.27.4
 require (
 	github.com/hashicorp/go-hclog v1.6.3
 	github.com/hashicorp/go-plugin v1.8.0
-	github.com/modelcontextprotocol/go-sdk v1.8.0
+	github.com/modelcontextprotocol/go-sdk v1.9.0
 	github.com/samcharles93/tau v0.0.0-20260602000000-000000000000
 )
 
