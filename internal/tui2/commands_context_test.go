@@ -44,10 +44,14 @@ func TestContextCommandRegistered(t *testing.T) {
 
 func TestContextUsageText(t *testing.T) {
 	e := tauchat.ContextUsageEvent{
-		SessionID:     "s1",
-		SystemPrompt:  2900,
-		Tools:         16800,
-		Messages:      73700,
+		SessionID: "s1",
+		Parts: []tauchat.ContextUsagePart{
+			{Name: "Messages", Tokens: 73700},
+			{Name: "Tool schemas", Tokens: 16800},
+			{Name: "context files", Tokens: 6900},
+			{Name: "skills", Tokens: 10000},
+			{Name: "agent", Tokens: 2900},
+		},
 		Total:         120000,
 		ContextWindow: 400000,
 		Exact:         true,
@@ -60,7 +64,11 @@ func TestContextUsageText(t *testing.T) {
 		"73.7k",
 		"Tool schemas",
 		"16.8k",
-		"System prompt",
+		"context files",
+		"6.9k",
+		"skills",
+		"10.0k",
+		"agent",
 		"2.9k",
 		"Free space",
 		"280.0k",
@@ -75,7 +83,7 @@ func TestContextUsageText(t *testing.T) {
 func TestContextUsageTextEstimatedAndUnknownWindow(t *testing.T) {
 	e := tauchat.ContextUsageEvent{
 		SessionID: "s2",
-		Messages:  204,
+		Parts:     []tauchat.ContextUsagePart{{Name: "Messages", Tokens: 204}, {Name: "System prompt", Tokens: 177}},
 		Total:     381,
 		Exact:     false,
 	}

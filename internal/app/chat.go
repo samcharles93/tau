@@ -180,7 +180,7 @@ func toolCapable(models []runtime.ModelInfo) []runtime.ModelInfo {
 	return filtered
 }
 
-func buildSessionConfig(opts ChatOptions, model tauchat.ChatModelRef, systemPrompt string) tauchat.ChatSessionConfig {
+func buildSessionConfig(opts ChatOptions, model tauchat.ChatModelRef, systemPrompt string, promptParts map[string]int) tauchat.ChatSessionConfig {
 	maxTokens := opts.MaxTokens
 	if maxTokens == 0 && model.Config.DefaultMaxTokens > 0 {
 		maxTokens = model.Config.DefaultMaxTokens
@@ -202,6 +202,7 @@ func buildSessionConfig(opts ChatOptions, model tauchat.ChatModelRef, systemProm
 		Provider:     opts.Provider,
 		Model:        model,
 		SystemPrompt: systemPrompt,
+		PromptParts:  promptParts,
 		Parameters: tauchat.ChatParameters{
 			MaxTokens:       maxTokens,
 			Temperature:     opts.Temperature,
@@ -214,7 +215,7 @@ func buildSessionConfig(opts ChatOptions, model tauchat.ChatModelRef, systemProm
 // combining project context (AGENTS.md), the skill catalog and working
 // directory info. toolSchemas are the built-in tool name/description pairs
 // rendered into the prompt as capability metadata.
-func buildAgentSystemPrompt(cwd string, skillsMgr *skills.Manager, toolSchemas []tools.Schema) string {
+func buildAgentSystemPrompt(cwd string, skillsMgr *skills.Manager, toolSchemas []tools.Schema) (string, map[string]int) {
 	contextFiles := agent.DiscoverContextFiles(cwd)
 
 	var activeSkills []*skills.Skill
@@ -226,7 +227,7 @@ func buildAgentSystemPrompt(cwd string, skillsMgr *skills.Manager, toolSchemas [
 		activeSkills = skills.FilterDisabled(allSkills, nil)
 	}
 
-	return agent.BuildSystemPrompt(agent.PromptConfig{
+	return agent.BuildSystemPromptWithParts(agent.PromptConfig{
 		ContextFiles: contextFiles,
 		Skills:       activeSkills,
 		CWD:          cwd,

@@ -38,5 +38,11 @@ func CloneChatSessionState(state *ChatSessionState) ChatSessionState {
 	if state.Tools != nil {
 		clone.Tools = append([]ChatToolDef(nil), state.Tools...)
 	}
+	if state.PromptParts != nil {
+		clone.PromptParts = make(map[string]int, len(state.PromptParts))
+		for k, v := range state.PromptParts {
+			clone.PromptParts[k] = v
+		}
+	}
 	return clone
 }

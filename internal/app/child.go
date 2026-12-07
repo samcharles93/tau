@@ -190,7 +190,7 @@ func parseChildLimits(assign bridge.AgentAssign) (timeout time.Duration, deadlin
 // sendChildStartupCommands starts the session, loads persisted history, and
 // submits the assigned prompt.
 func sendChildStartupCommands(coordinator *agent.Coordinator, opts ChatOptions, model tauchat.ChatModelRef, assign bridge.AgentAssign) error {
-	cfg := buildSessionConfig(opts, model, "")
+	cfg := buildSessionConfig(opts, model, "", nil)
 	if err := coordinator.Send(tauchat.StartChatSessionCommand{
 		SessionID: assign.SessionID,
 		Config:    cfg,

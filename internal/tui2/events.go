@@ -435,9 +435,9 @@ func configCheckedText(e tauchat.ConfigCheckedEvent) string {
 }
 
 // contextUsageText renders a ContextUsageEvent as a scrollback report: one
-// line per context category with its share of the window, plus the remaining
-// free space. Percentages are against the context window when known, else
-// against the total.
+// line per attributed context category with its share of the window, plus the
+// remaining free space. Percentages are against the context window when
+// known, else against the total.
 func contextUsageText(e tauchat.ContextUsageEvent) string {
 	base := e.ContextWindow
 	if base <= 0 {
@@ -456,9 +456,9 @@ func contextUsageText(e tauchat.ContextUsageEvent) string {
 	} else {
 		fmt.Fprintf(&b, "Context: %s tokens (context window unknown)", formatTokensCompact(e.Total))
 	}
-	fmt.Fprintf(&b, "\n  %-14s %8s %s", "Messages", formatTokensCompact(e.Messages), pct(e.Messages))
-	fmt.Fprintf(&b, "\n  %-14s %8s %s", "Tool schemas", formatTokensCompact(e.Tools), pct(e.Tools))
-	fmt.Fprintf(&b, "\n  %-14s %8s %s", "System prompt", formatTokensCompact(e.SystemPrompt), pct(e.SystemPrompt))
+	for _, p := range e.Parts {
+		fmt.Fprintf(&b, "\n  %-14s %8s %s", p.Name, formatTokensCompact(p.Tokens), pct(p.Tokens))
+	}
 	if free := e.ContextWindow - e.Total; e.ContextWindow > 0 {
 		fmt.Fprintf(&b, "\n  %-14s %8s %s", "Free space", formatTokensCompact(free), pct(free))
 	}

@@ -170,8 +170,8 @@ func (c *inlineChat) handleConfigChecked(e tauchat.ConfigCheckedEvent) {
 }
 
 // handleContextUsage prints the /context attribution report - one line per
-// context category with its share of the window, plus free space. The caller
-// holds c.mu.
+// attributed context category with its share of the window, plus free space.
+// The caller holds c.mu.
 func (c *inlineChat) handleContextUsage(e tauchat.ContextUsageEvent) {
 	base := e.ContextWindow
 	if base <= 0 {
@@ -190,9 +190,9 @@ func (c *inlineChat) handleContextUsage(e tauchat.ContextUsageEvent) {
 	} else {
 		fmt.Fprintf(&b, "Context: %d tokens (context window unknown)", e.Total)
 	}
-	fmt.Fprintf(&b, "\n  %-14s %8d %s", "Messages", e.Messages, pct(e.Messages))
-	fmt.Fprintf(&b, "\n  %-14s %8d %s", "Tool schemas", e.Tools, pct(e.Tools))
-	fmt.Fprintf(&b, "\n  %-14s %8d %s", "System prompt", e.SystemPrompt, pct(e.SystemPrompt))
+	for _, p := range e.Parts {
+		fmt.Fprintf(&b, "\n  %-14s %8d %s", p.Name, p.Tokens, pct(p.Tokens))
+	}
 	if free := e.ContextWindow - e.Total; e.ContextWindow > 0 {
 		fmt.Fprintf(&b, "\n  %-14s %8d %s", "Free space", free, pct(free))
 	}

@@ -91,7 +91,7 @@ func RunChat(ctx context.Context, opts ChatOptions) error {
 	defer bus.Close()
 	logStartupPhase("after-bus", t0)
 	cwd, _ := os.Getwd()
-	skillsMgr, skillDiscoveryCfg, systemPrompt := initSkillsAndPrompt(ctx, bus, opts, cwd)
+	skillsMgr, skillDiscoveryCfg, systemPrompt, promptParts := initSkillsAndPrompt(ctx, bus, opts, cwd)
 	defer skillsMgr.Close()
 
 	// Build the available model refs early so the coordinator can use them
@@ -146,7 +146,7 @@ func RunChat(ctx context.Context, opts ChatOptions) error {
 	// Because OnReady has no error return, a failed Send() here can no longer abort
 	// startup the way an eager Send() could - surfaced as a notification instead,
 	// same as pluginOnReady's own failure handling below.
-	resumePlan, err := makeSessionOnReady(ctx, opts, sessionManager, allModels, systemPrompt, coordinator, eventPub, sessionID, model)
+	resumePlan, err := makeSessionOnReady(ctx, opts, sessionManager, allModels, systemPrompt, promptParts, coordinator, eventPub, sessionID, model)
 	if err != nil {
 		return err
 	}
@@ -405,10 +405,10 @@ func startSessionOnReady(coordinator *agent.Coordinator, eventPub *eventbus.Publ
 // "latest", loads the saved session, rehydrates its model through discovery
 // (stored sessions persist only the model ID), and returns a summary for the
 // exit message.
-func makeSessionOnReady(ctx context.Context, opts ChatOptions, sessionManager *sessions.Manager, allModels []aisdkruntime.ModelInfo, systemPrompt string, coordinator *agent.Coordinator, eventPub *eventbus.Publisher[tauchat.ChatEvent], sessionID string, model tauchat.ChatModelRef) (sessionStartPlan, error) {
+func makeSessionOnReady(ctx context.Context, opts ChatOptions, sessionManager *sessions.Manager, allModels []aisdkruntime.ModelInfo, systemPrompt string, promptParts map[string]int, coordinator *agent.Coordinator, eventPub *eventbus.Publisher[tauchat.ChatEvent], sessionID string, model tauchat.ChatModelRef) (sessionStartPlan, error) {
 	plan := sessionStartPlan{sessionID: sessionID, model: model}
 	if opts.ResumeSessionID == "" || sessionManager == nil {
-		config := buildSessionConfig(opts, model, systemPrompt)
+		config := buildSessionConfig(opts, model, systemPrompt, promptParts)
 		plan.onReady = startSessionOnReady(coordinator, eventPub, sessionID, config, false)
 		return plan, nil
 	}
@@ -438,8 +438,10 @@ func makeSessionOnReady(ctx context.Context, opts ChatOptions, sessionManager *s
 		}
 		plan.model = loadedModel
 	}
-	config := buildSessionConfig(opts, plan.model, systemPrompt)
+	config := buildSessionConfig(opts, plan.model, systemPrompt, promptParts)
 	config.SystemPrompt = loaded.SystemPrompt
+	// The resumed prompt comes from storage; its component breakdown is unknown.
+	config.PromptParts = nil
 	plan.onReady = startSessionOnReady(coordinator, eventPub, plan.sessionID, config, true)
 	plan.summary = fmt.Sprintf("Session %s resumed (%d messages). Exit: save + resume with: tau --resume %s",
 		plan.sessionID, len(loaded.Messages), plan.sessionID)
@@ -452,7 +454,7 @@ func makeSessionOnReady(ctx context.Context, opts ChatOptions, sessionManager *s
 // (project context + skill catalog). Built-in tools are registered on a
 // throwaway registry to extract their schemas for the prompt; the real
 // registry in buildCoordinator registers them again (idempotent).
-func initSkillsAndPrompt(ctx context.Context, bus *eventbus.Bus, opts ChatOptions, cwd string) (*skills.Manager, skills.DiscoveryConfig, string) {
+func initSkillsAndPrompt(ctx context.Context, bus *eventbus.Bus, opts ChatOptions, cwd string) (*skills.Manager, skills.DiscoveryConfig, string, map[string]int) {
 	// Skills manager - centralises discovery and publishes events on the bus
 	// so subscribers (TUI, bridge) stay in sync when the catalog changes.
 	skillsMgr := skills.NewManager(bus)
@@ -476,9 +478,9 @@ func initSkillsAndPrompt(ctx context.Context, bus *eventbus.Bus, opts ChatOption
 	} else {
 		toolSchemas = tmpReg.Schemas()
 	}
-	systemPrompt := buildAgentSystemPrompt(cwd, skillsMgr, toolSchemas)
+	systemPrompt, promptParts := buildAgentSystemPrompt(cwd, skillsMgr, toolSchemas)
 	logStartupPhase("after-prompt", time.Now())
-	return skillsMgr, skillDiscoveryCfg, systemPrompt
+	return skillsMgr, skillDiscoveryCfg, systemPrompt, promptParts
 }
 
 // collectStartupEvents builds the startup notifications for the coordinator

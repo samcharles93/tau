@@ -66,8 +66,12 @@ func (c *Coordinator) handleRunSkill(ctx context.Context, cmd chat.RunSkillComma
 	c.mu.Lock()
 	session, ok := c.sessions[cmd.SessionID]
 	if ok && session != nil && session.state != nil {
-		session.state.SystemPrompt += "\n\n<activated_skill name=\"" + matched.Name + "\">\n" +
+		injected := "\n\n<activated_skill name=\"" + matched.Name + "\">\n" +
 			matched.Instructions + "\n</activated_skill>"
+		session.state.SystemPrompt += injected
+		if session.state.PromptParts != nil {
+			session.state.PromptParts[PromptPartSkills] += len(injected)
+		}
 		snap := chat.CloneChatSessionState(session.state)
 		c.mu.Unlock()
 		c.emit(chat.ChatSessionSnapshotEvent{State: snap})
@@ -145,6 +149,8 @@ func (c *Coordinator) handleRunAgent(ctx context.Context, cmd chat.RunAgentComma
 		return
 	}
 	session.state.SystemPrompt = rendered
+	// Agent switch replaces the prompt wholesale; only the agent body remains.
+	session.state.PromptParts = map[string]int{PromptPartAgent: len(rendered)}
 	snapshot := chat.CloneChatSessionState(session.state)
 	c.mu.Unlock()
 
