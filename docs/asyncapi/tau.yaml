@@ -80,6 +80,7 @@ components:
                         - $ref: '#/components/schemas/CancelChatRequestCommand'
                         - $ref: '#/components/schemas/CloseChatSessionCommand'
                         - $ref: '#/components/schemas/ConfigCheckCommand'
+                        - $ref: '#/components/schemas/ContextUsageCommand'
                         - $ref: '#/components/schemas/DeleteSessionCommand'
                         - $ref: '#/components/schemas/ExportSessionCommand'
                         - $ref: '#/components/schemas/ListSessionsCommand'
@@ -127,6 +128,7 @@ components:
                         - $ref: '#/components/schemas/ChildTranscriptLoadedEvent'
                         - $ref: '#/components/schemas/CommandsChangedEvent'
                         - $ref: '#/components/schemas/ConfigCheckedEvent'
+                        - $ref: '#/components/schemas/ContextUsageEvent'
                         - $ref: '#/components/schemas/ExtensionCommandResultEvent'
                         - $ref: '#/components/schemas/ExtensionCommandsChangedEvent'
                         - $ref: '#/components/schemas/ExtensionViewClosedEvent'
@@ -861,6 +863,49 @@ components:
                 - severity
                 - message
             type: object
+        ContextUsageCommand:
+            additionalProperties: false
+            description: ContextUsageCommand requests an attribution of how the session's context window is being consumed - system prompt, tool schemas, and messages - user-invoked via /context in the TUI.
+            properties:
+                requested_at:
+                    format: date-time
+                    type: string
+                session_id:
+                    type: string
+            required:
+                - session_id
+                - requested_at
+            type: object
+        ContextUsageEvent:
+            additionalProperties: false
+            description: ContextUsageEvent carries the context-window attribution produced by a ContextUsageCommand (/context).
+            properties:
+                context_window:
+                    type: integer
+                exact:
+                    type: boolean
+                messages:
+                    type: integer
+                occurred_at:
+                    format: date-time
+                    type: string
+                session_id:
+                    type: string
+                system_prompt:
+                    type: integer
+                tools:
+                    type: integer
+                total:
+                    type: integer
+            required:
+                - session_id
+                - system_prompt
+                - tools
+                - messages
+                - total
+                - exact
+                - occurred_at
+            type: object
         DeleteSessionCommand:
             additionalProperties: false
             description: DeleteSessionCommand deletes a saved session and its messages.
@@ -1407,6 +1452,7 @@ components:
                 - session_id
                 - summary
                 - message_count
+                - usage
                 - occurred_at
             type: object
         SessionSummary:

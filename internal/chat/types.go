@@ -610,6 +610,16 @@ type ConfigCheckCommand struct {
 
 func (ConfigCheckCommand) IsChatCommand() {}
 
+// ContextUsageCommand requests an attribution of how the session's context
+// window is being consumed - system prompt, tool schemas, and messages -
+// user-invoked via /context in the TUI.
+type ContextUsageCommand struct {
+	SessionID   string    `json:"session_id"`
+	RequestedAt time.Time `json:"requested_at"`
+}
+
+func (ContextUsageCommand) IsChatCommand() {}
+
 // ChatEvent is the output contract from the runtime back to the UI.
 type ChatEvent interface{ IsChatEvent() }
 
@@ -1213,6 +1223,25 @@ type ConfigCheckedEvent struct {
 }
 
 func (ConfigCheckedEvent) IsChatEvent() {}
+
+// ContextUsageEvent carries the context-window attribution produced by a
+// ContextUsageCommand (/context). The per-category counts (SystemPrompt,
+// Tools, Messages) are estimates (chars/4, matching the auto-compact
+// estimator); Total is the provider-reported prompt size of the last LLM
+// call when one has run (Exact=true), otherwise the sum of the estimates.
+// Free space is ContextWindow - Total, computed at render time.
+type ContextUsageEvent struct {
+	SessionID     string    `json:"session_id"`
+	SystemPrompt  int       `json:"system_prompt"`
+	Tools         int       `json:"tools"`
+	Messages      int       `json:"messages"`
+	Total         int       `json:"total"`
+	ContextWindow int       `json:"context_window,omitempty"`
+	Exact         bool      `json:"exact"`
+	OccurredAt    time.Time `json:"occurred_at"`
+}
+
+func (ContextUsageEvent) IsChatEvent() {}
 
 // ScheduleTickEvent is published on the event bus at a configurable
 // interval (TAU_SCHEDULE_INTERVAL). Subscribers (e.g. plugin manager)

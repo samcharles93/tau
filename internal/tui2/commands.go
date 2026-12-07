@@ -120,6 +120,11 @@ func utilitySlashCommands() []slashEntry {
 			name: "config", usage: "[check]", description: "validate the loaded configuration and report all issues",
 			run: (*model).cmdConfig,
 		},
+		{
+			name:        "context",
+			description: "show how the context window is used (system prompt, tools, messages)",
+			run:         (*model).cmdContext,
+		},
 	}
 }
 
@@ -824,6 +829,17 @@ func (m *model) cmdConfig(args string) tea.Cmd {
 	default:
 		return m.setNotification("usage: /config check")
 	}
+}
+
+// cmdContext handles /context: it asks the coordinator for a context-window
+// attribution breakdown (system prompt, tool schemas, messages) via
+// ContextUsageCommand. The report arrives as a ContextUsageEvent and is
+// rendered to scrollback there.
+func (m *model) cmdContext(_ string) tea.Cmd {
+	return sendCommand(m.runtime, tauchat.ContextUsageCommand{
+		SessionID:   m.sessionID,
+		RequestedAt: time.Now().UTC(),
+	})
 }
 
 func (m *model) cmdSkills(args string) tea.Cmd {

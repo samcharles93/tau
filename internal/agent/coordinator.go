@@ -601,13 +601,16 @@ func (c *Coordinator) handleSkillAgentBashCommand(ctx context.Context, cmd chat.
 
 // handleUtilityCommand dispatches cross-cutting utility commands that don't
 // fit the session-lifecycle/extension/persist/skill groups: the
-// non-destructive conversation summary and the config validation report.
+// non-destructive conversation summary, the config validation report, and
+// the context-window attribution report.
 func (c *Coordinator) handleUtilityCommand(ctx context.Context, cmd chat.ChatCommand) bool {
 	switch command := cmd.(type) {
 	case chat.SummarizeSessionCommand:
 		c.handleSummarizeSession(ctx, command)
 	case chat.ConfigCheckCommand:
 		c.handleConfigCheck(ctx, command)
+	case chat.ContextUsageCommand:
+		c.handleContextUsage(ctx, command)
 	default:
 		return false
 	}
@@ -1091,8 +1094,8 @@ func chatCommandLogAttrs(cmd chat.ChatCommand) []any {
 	return attrs
 }
 
-// utilityCommandLogAttrs returns log attrs for the summarize/config-check
-// commands, or nil when cmd is not one of them.
+// utilityCommandLogAttrs returns log attrs for the summarize/config-check/
+// context-usage commands, or nil when cmd is not one of them.
 func utilityCommandLogAttrs(cmd chat.ChatCommand) []any {
 	var attrs []any
 	switch c := cmd.(type) {
@@ -1100,6 +1103,8 @@ func utilityCommandLogAttrs(cmd chat.ChatCommand) []any {
 		attrs = append(attrs, "session_id", c.SessionID, "last_n", c.LastN)
 	case chat.ConfigCheckCommand:
 		attrs = append(attrs, "requested_at", c.RequestedAt)
+	case chat.ContextUsageCommand:
+		attrs = append(attrs, "session_id", c.SessionID, "requested_at", c.RequestedAt)
 	}
 	return attrs
 }

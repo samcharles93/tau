@@ -80,6 +80,7 @@ var EventTypes = []EventTypeInfo{
 	{"SessionExportedEvent", reflect.TypeFor[tauchat.SessionExportedEvent]()},
 	{"SessionSummarizedEvent", reflect.TypeFor[tauchat.SessionSummarizedEvent]()},
 	{"ConfigCheckedEvent", reflect.TypeFor[tauchat.ConfigCheckedEvent]()},
+	{"ContextUsageEvent", reflect.TypeFor[tauchat.ContextUsageEvent]()},
 	{"CommandsChangedEvent", reflect.TypeFor[tauchat.CommandsChangedEvent]()},
 	{"SkillsChangedEvent", reflect.TypeFor[tauchat.SkillsChangedEvent]()},
 	{"ChildAgentStateEvent", reflect.TypeFor[tauchat.ChildAgentStateEvent]()},
@@ -118,6 +119,7 @@ var CommandTypes = []CommandTypeInfo{
 	{"ListSkillsCommand", reflect.TypeFor[tauchat.ListSkillsCommand]()},
 	{"SummarizeSessionCommand", reflect.TypeFor[tauchat.SummarizeSessionCommand]()},
 	{"ConfigCheckCommand", reflect.TypeFor[tauchat.ConfigCheckCommand]()},
+	{"ContextUsageCommand", reflect.TypeFor[tauchat.ContextUsageCommand]()},
 }
 
 var eventNameByType = func() map[reflect.Type]string {
