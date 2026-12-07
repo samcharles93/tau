@@ -80,6 +80,7 @@ components:
                         - $ref: '#/components/schemas/CancelChatRequestCommand'
                         - $ref: '#/components/schemas/CloseChatSessionCommand'
                         - $ref: '#/components/schemas/ConfigCheckCommand'
+                        - $ref: '#/components/schemas/ContextUsageCommand'
                         - $ref: '#/components/schemas/DeleteSessionCommand'
                         - $ref: '#/components/schemas/ExportSessionCommand'
                         - $ref: '#/components/schemas/ListSessionsCommand'
@@ -127,6 +128,7 @@ components:
                         - $ref: '#/components/schemas/ChildTranscriptLoadedEvent'
                         - $ref: '#/components/schemas/CommandsChangedEvent'
                         - $ref: '#/components/schemas/ConfigCheckedEvent'
+                        - $ref: '#/components/schemas/ContextUsageEvent'
                         - $ref: '#/components/schemas/ExtensionCommandResultEvent'
                         - $ref: '#/components/schemas/ExtensionCommandsChangedEvent'
                         - $ref: '#/components/schemas/ExtensionViewClosedEvent'
@@ -413,6 +415,15 @@ components:
                         branching / traceability. Empty string means this is a root session.
                         The relationship is immutable after session creation.
                     type: string
+                prompt_parts:
+                    additionalProperties:
+                        type: integer
+                    description: |-
+                        PromptParts records the byte size of each named component of
+                        SystemPrompt (e.g. "context files", "skills", "agent") so /context can
+                        attribute the prompt by category. Nil when the prompt was not built from
+                        tracked components (e.g. resumed from storage).
+                    type: object
                 system_prompt:
                     type: string
             required:
@@ -480,6 +491,14 @@ components:
                     type: string
                 pending_assistant:
                     type: string
+                prompt_parts:
+                    additionalProperties:
+                        type: integer
+                    description: |-
+                        PromptParts mirrors ChatSessionConfig.PromptParts: byte size per named
+                        component of SystemPrompt, for /context attribution. Reset to nil when
+                        the prompt is replaced wholesale (ApplyPatch, agent switch, compaction).
+                    type: object
                 provider:
                     description: |-
                         ProviderName mirrors Provider.Name and is the field consumed by wire
@@ -860,6 +879,57 @@ components:
             required:
                 - severity
                 - message
+            type: object
+        ContextUsageCommand:
+            additionalProperties: false
+            description: ContextUsageCommand requests an attribution of how the session's context window is being consumed - system prompt, tool schemas, and messages - user-invoked via /context in the TUI.
+            properties:
+                requested_at:
+                    format: date-time
+                    type: string
+                session_id:
+                    type: string
+            required:
+                - session_id
+                - requested_at
+            type: object
+        ContextUsageEvent:
+            additionalProperties: false
+            description: ContextUsageEvent carries the context-window attribution produced by a ContextUsageCommand (/context).
+            properties:
+                context_window:
+                    type: integer
+                exact:
+                    type: boolean
+                occurred_at:
+                    format: date-time
+                    type: string
+                parts:
+                    items:
+                        $ref: '#/components/schemas/ContextUsagePart'
+                    type: array
+                session_id:
+                    type: string
+                total:
+                    type: integer
+            required:
+                - session_id
+                - parts
+                - total
+                - exact
+                - occurred_at
+            type: object
+        ContextUsagePart:
+            additionalProperties: false
+            description: 'ContextUsagePart is one attributed slice of the context window: a name (e.g.'
+            properties:
+                name:
+                    type: string
+                tokens:
+                    type: integer
+            required:
+                - name
+                - tokens
             type: object
         DeleteSessionCommand:
             additionalProperties: false
@@ -1407,6 +1477,7 @@ components:
                 - session_id
                 - summary
                 - message_count
+                - usage
                 - occurred_at
             type: object
         SessionSummary:

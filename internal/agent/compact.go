@@ -125,6 +125,7 @@ func (c *Coordinator) compactState(ctx context.Context, state chat.ChatSessionSt
 
 	compactState := chat.CloneChatSessionState(&state)
 	compactState.SystemPrompt = RenderAgentPrompt(def, c.projectDir)
+	compactState.PromptParts = map[string]int{PromptPartAgent: len(compactState.SystemPrompt)}
 	compactState.Messages = append([]chat.ChatMessage(nil), history...)
 	compactState.Messages = append(compactState.Messages, chat.ChatMessage{
 		ID:        chat.NewMessageID(),

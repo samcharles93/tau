@@ -47,7 +47,7 @@ func RunStdIn(ctx context.Context, opts ChatOptions, prompt string) error {
 	defer metricsCleanup()
 	defer tracker.Close()
 
-	skillsMgr, skillDiscoveryCfg, systemPrompt := initSkillsAndPrompt(ctx, bus, opts, cwd)
+	skillsMgr, skillDiscoveryCfg, systemPrompt, promptParts := initSkillsAndPrompt(ctx, bus, opts, cwd)
 	defer skillsMgr.Close()
 	workspaceIndex, indexErr := indexing.NewManager(ctx, cwd)
 	if indexErr != nil {
@@ -77,7 +77,7 @@ func RunStdIn(ctx context.Context, opts ChatOptions, prompt string) error {
 		return err
 	}
 
-	cfg := buildSessionConfig(opts, model, systemPrompt)
+	cfg := buildSessionConfig(opts, model, systemPrompt, promptParts)
 	if err := coordinator.Send(tauchat.StartChatSessionCommand{SessionID: sessionID, Config: cfg}); err != nil {
 		return err
 	}

@@ -70,16 +70,57 @@ type promptData struct {
 	SkillsIndex  string
 }
 
+// Names of the system-prompt components reported by BuildSystemPromptWithParts.
+const (
+	PromptPartAgent        = "agent"
+	PromptPartContextFiles = "context files"
+	PromptPartSkills       = "skills"
+	PromptPartGuidelines   = "guidelines"
+	PromptPartWorkspace    = "workspace"
+)
+
 // BuildSystemPrompt constructs the full system prompt from the given config
 // by executing the agent.md.tpl template (or a custom template).
 func BuildSystemPrompt(cfg PromptConfig) string {
+	prompt, _ := BuildSystemPromptWithParts(cfg)
+	return prompt
+}
+
+// BuildSystemPromptWithParts is BuildSystemPrompt plus a byte-size breakdown
+// of the rendered prompt by component (context files, skill catalog,
+// guidelines, workspace tree; the remainder - agent spec body, embedded tool
+// capability metadata, template boilerplate - is attributed to "agent").
+// The parts feed /context attribution via ChatSessionConfig.PromptParts.
+func BuildSystemPromptWithParts(cfg PromptConfig) (string, map[string]int) {
 	tplSource := agentPromptTpl
 	if cfg.CustomPrompt != "" {
 		tplSource = cfg.CustomPrompt
 	}
 
 	data := buildPromptData(cfg)
-	return renderPromptTemplate("agent", tplSource, data)
+	prompt := renderPromptTemplate("agent", tplSource, data)
+
+	parts := make(map[string]int)
+	other := 0
+	for _, cf := range cfg.ContextFiles {
+		n := len(cf.Path) + len(cf.Content)
+		parts[PromptPartContextFiles] += n
+		other += n
+	}
+	if data.SkillsIndex != "" {
+		parts[PromptPartSkills] = len(data.SkillsIndex)
+		other += len(data.SkillsIndex)
+	}
+	for _, g := range cfg.Guidelines {
+		parts[PromptPartGuidelines] += len(g)
+		other += len(g)
+	}
+	if data.WorkspaceTree != "" {
+		parts[PromptPartWorkspace] = len(data.WorkspaceTree)
+		other += len(data.WorkspaceTree)
+	}
+	parts[PromptPartAgent] = max(len(prompt)-other, 0)
+	return prompt, parts
 }
 
 func buildPromptData(cfg PromptConfig) promptData {

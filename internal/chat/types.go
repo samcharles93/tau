@@ -279,7 +279,12 @@ type ChatSessionConfig struct {
 	Provider     config.ProviderConfig `json:"-"`
 	Model        ChatModelRef          `json:"model"`
 	SystemPrompt string                `json:"system_prompt"`
-	Parameters   ChatParameters        `json:"parameters"`
+	// PromptParts records the byte size of each named component of
+	// SystemPrompt (e.g. "context files", "skills", "agent") so /context can
+	// attribute the prompt by category. Nil when the prompt was not built from
+	// tracked components (e.g. resumed from storage).
+	PromptParts map[string]int `json:"prompt_parts,omitempty"`
+	Parameters  ChatParameters `json:"parameters"`
 	// ParentSessionID links this session to its parent for conversation
 	// branching / traceability. Empty string means this is a root session.
 	// The relationship is immutable after session creation.
@@ -609,6 +614,16 @@ type ConfigCheckCommand struct {
 }
 
 func (ConfigCheckCommand) IsChatCommand() {}
+
+// ContextUsageCommand requests an attribution of how the session's context
+// window is being consumed - system prompt, tool schemas, and messages -
+// user-invoked via /context in the TUI.
+type ContextUsageCommand struct {
+	SessionID   string    `json:"session_id"`
+	RequestedAt time.Time `json:"requested_at"`
+}
+
+func (ContextUsageCommand) IsChatCommand() {}
 
 // ChatEvent is the output contract from the runtime back to the UI.
 type ChatEvent interface{ IsChatEvent() }
@@ -1214,6 +1229,32 @@ type ConfigCheckedEvent struct {
 
 func (ConfigCheckedEvent) IsChatEvent() {}
 
+// ContextUsagePart is one attributed slice of the context window: a name
+// (e.g. "Messages", "Tool schemas", "Skills") and its estimated token count.
+type ContextUsagePart struct {
+	Name   string `json:"name"`
+	Tokens int    `json:"tokens"`
+}
+
+// ContextUsageEvent carries the context-window attribution produced by a
+// ContextUsageCommand (/context). Parts lists the per-category estimates
+// (chars/4, matching the auto-compact estimator) - conversation messages,
+// tool schemas, and the tracked components of the system prompt (skills,
+// context files, ...) when the prompt was built from known parts. Total is
+// the provider-reported prompt size of the last LLM call when one has run
+// (Exact=true), otherwise the sum of the estimates. Free space is
+// ContextWindow - Total, computed at render time.
+type ContextUsageEvent struct {
+	SessionID     string             `json:"session_id"`
+	Parts         []ContextUsagePart `json:"parts"`
+	Total         int                `json:"total"`
+	ContextWindow int                `json:"context_window,omitempty"`
+	Exact         bool               `json:"exact"`
+	OccurredAt    time.Time          `json:"occurred_at"`
+}
+
+func (ContextUsageEvent) IsChatEvent() {}
+
 // ScheduleTickEvent is published on the event bus at a configurable
 // interval (TAU_SCHEDULE_INTERVAL). Subscribers (e.g. plugin manager)
 // use it to poll external services or trigger background work.
@@ -1292,9 +1333,13 @@ type ChatSessionState struct {
 	Provider config.ProviderConfig `json:"-"`
 	// ProviderName mirrors Provider.Name and is the field consumed by wire
 	// consumers (web UI, bridge) to know which provider is active.
-	ProviderName     string            `json:"provider,omitempty"`
-	Model            ChatModelRef      `json:"model"`
-	SystemPrompt     string            `json:"system_prompt"`
+	ProviderName string       `json:"provider,omitempty"`
+	Model        ChatModelRef `json:"model"`
+	SystemPrompt string       `json:"system_prompt"`
+	// PromptParts mirrors ChatSessionConfig.PromptParts: byte size per named
+	// component of SystemPrompt, for /context attribution. Reset to nil when
+	// the prompt is replaced wholesale (ApplyPatch, agent switch, compaction).
+	PromptParts      map[string]int    `json:"prompt_parts,omitempty"`
 	Parameters       ChatParameters    `json:"parameters"`
 	Status           ChatSessionStatus `json:"status"`
 	Messages         []ChatMessage     `json:"messages"`
@@ -1330,6 +1375,7 @@ func NewChatSessionState(sessionID string, cfg ChatSessionConfig, now time.Time)
 		ProviderName:    cfg.Provider.Name,
 		Model:           cfg.Model,
 		SystemPrompt:    cfg.SystemPrompt,
+		PromptParts:     cfg.PromptParts,
 		Parameters:      cfg.Parameters,
 		ParentSessionID: cfg.ParentSessionID,
 		AgentInstanceID: cfg.AgentInstanceID,
@@ -1373,6 +1419,8 @@ func (s *ChatSessionState) ApplyPatch(patch ChatSessionPatch, at time.Time) erro
 	}
 	if patch.SystemPrompt != nil {
 		s.SystemPrompt = *patch.SystemPrompt
+		// A wholesale prompt replacement invalidates the component breakdown.
+		s.PromptParts = nil
 	}
 	if patch.MaxTokens != nil {
 		s.Parameters.MaxTokens = ClampMaxTokensForModel(*patch.MaxTokens, s.Model)

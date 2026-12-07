@@ -163,6 +163,11 @@ func utilitySlashCommands() []slashCommand {
 			name: "config", usage: "[check]", description: "validate the loaded configuration and report all issues",
 			run: (*inlineChat).handleConfigCommand,
 		},
+		{
+			name:        "context",
+			description: "show how the context window is used (system prompt, tools, messages)",
+			run:         (*inlineChat).handleContextCommand,
+		},
 	}
 }
 
@@ -729,6 +734,16 @@ func (c *inlineChat) handleConfigCommand(rest string) {
 	default:
 		c.engine.PrintAbove("%s %s", c.grey("✗"), "usage: /config check")
 	}
+}
+
+// handleContextCommand sends a ContextUsageCommand (/context); the
+// context-window attribution arrives as a ContextUsageEvent (see
+// inline_events.go).
+func (c *inlineChat) handleContextCommand(_ string) {
+	c.send(tauchat.ContextUsageCommand{
+		SessionID:   c.sid(),
+		RequestedAt: time.Now().UTC(),
+	})
 }
 
 func (c *inlineChat) handleSessionInfo(parts []string) {

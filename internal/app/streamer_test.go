@@ -155,7 +155,7 @@ func TestBuildSessionConfigClampsMaxTokensToModelLimit(t *testing.T) {
 			MaxTokens:        65536,
 			DefaultMaxTokens: 65536,
 		},
-	}, "system")
+	}, "system", nil)
 
 	if cfg.Parameters.MaxTokens != 65536 {
 		t.Fatalf("max tokens = %d, want 65536", cfg.Parameters.MaxTokens)

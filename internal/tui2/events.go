@@ -358,10 +358,19 @@ func (m *model) handleSessionEvent(evt tauchat.ChatEvent) (tea.Cmd, bool) {
 	return nil, false
 }
 
-// handleSummarizeConfigEvent handles the /summarize and /config check result
-// events. Returns (cmd, true) when the event was handled.
+// handleSummarizeConfigEvent handles the /summarize, /config check, and
+// /context result events. Returns (cmd, true) when the event was handled.
 func (m *model) handleSummarizeConfigEvent(evt tauchat.ChatEvent) (tea.Cmd, bool) {
 	switch e := evt.(type) {
+	case tauchat.ContextUsageEvent:
+		// /context report: per-category token attribution in scrollback,
+		// plus a one-line banner with the overall utilisation.
+		m.appendMessage("system", contextUsageText(e))
+		if e.ContextWindow > 0 {
+			return m.setNotification(fmt.Sprintf("context: %s of %s used", formatTokensCompact(e.Total), formatTokensCompact(e.ContextWindow))), true
+		}
+		return m.setNotification(fmt.Sprintf("context: %s tokens", formatTokensCompact(e.Total))), true
+
 	case tauchat.SessionSummarizedEvent:
 		// Non-destructive /summarize result: render the ephemeral summary to
 		// scrollback as a system block. The session history is untouched, so
@@ -421,6 +430,42 @@ func configCheckedText(e tauchat.ConfigCheckedEvent) string {
 	fmt.Fprintf(&b, "Config check: %d error(s), %d warning(s)", errCount, warnCount)
 	for _, issue := range e.Issues {
 		fmt.Fprintf(&b, "\n  [%s] %s", issue.Severity, issue.Message)
+	}
+	return b.String()
+}
+
+// contextUsageText renders a ContextUsageEvent as a scrollback report: one
+// line per attributed context category with its share of the window, plus the
+// remaining free space. Percentages are against the context window when
+// known, else against the total.
+func contextUsageText(e tauchat.ContextUsageEvent) string {
+	base := e.ContextWindow
+	if base <= 0 {
+		base = e.Total
+	}
+	pct := func(n int) string {
+		if base <= 0 {
+			return "  -  "
+		}
+		return fmt.Sprintf("%5.1f%%", 100*float64(n)/float64(base))
+	}
+
+	var b strings.Builder
+	if e.ContextWindow > 0 {
+		fmt.Fprintf(&b, "Context: %s / %s (%s)", formatTokensCompact(e.Total), formatTokensCompact(e.ContextWindow), pct(e.Total))
+	} else {
+		fmt.Fprintf(&b, "Context: %s tokens (context window unknown)", formatTokensCompact(e.Total))
+	}
+	for _, p := range e.Parts {
+		fmt.Fprintf(&b, "\n  %-14s %8s %s", p.Name, formatTokensCompact(p.Tokens), pct(p.Tokens))
+	}
+	if free := e.ContextWindow - e.Total; e.ContextWindow > 0 {
+		fmt.Fprintf(&b, "\n  %-14s %8s %s", "Free space", formatTokensCompact(free), pct(free))
+	}
+	if e.Exact {
+		b.WriteString("\n\nTotal is the prompt size reported by the last API call; category counts are estimates.")
+	} else {
+		b.WriteString("\n\nAll counts are estimates (no API call recorded yet for this session).")
 	}
 	return b.String()
 }

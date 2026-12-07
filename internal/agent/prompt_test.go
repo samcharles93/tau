@@ -307,3 +307,38 @@ func TestDiscoverContextFilesClampedToWorkspace(t *testing.T) {
 		t.Errorf("empty cwd = %v, want nil", got)
 	}
 }
+
+func TestBuildSystemPromptWithParts(t *testing.T) {
+	cwd := t.TempDir()
+	skill := &skills.Skill{Name: "pdf", Description: "Extract text from PDFs", Instructions: "use pdftotext"}
+	prompt, parts := BuildSystemPromptWithParts(PromptConfig{
+		CWD:          cwd,
+		Skills:       []*skills.Skill{skill},
+		ContextFiles: []ContextFile{{Path: "AGENTS.md", Content: strings.Repeat("c", 400)}},
+		Guidelines:   []string{strings.Repeat("g", 100)},
+	})
+
+	if prompt == "" {
+		t.Fatal("empty prompt")
+	}
+	// Parts account for the whole rendered prompt (agent = remainder).
+	sum := 0
+	for _, n := range parts {
+		sum += n
+	}
+	if sum != len(prompt) {
+		t.Errorf("parts sum = %d, want len(prompt) = %d (parts=%v)", sum, len(prompt), parts)
+	}
+	if parts[PromptPartContextFiles] != len("AGENTS.md")+400 {
+		t.Errorf("context files part = %d, want %d", parts[PromptPartContextFiles], len("AGENTS.md")+400)
+	}
+	if parts[PromptPartSkills] == 0 {
+		t.Error("skills part should be non-zero with a skill catalog")
+	}
+	if parts[PromptPartGuidelines] != 100 {
+		t.Errorf("guidelines part = %d, want 100", parts[PromptPartGuidelines])
+	}
+	if parts[PromptPartAgent] == 0 {
+		t.Error("agent part should absorb the spec body and boilerplate")
+	}
+}
