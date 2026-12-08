@@ -770,14 +770,17 @@ func buildAgentCoordinatorConfig(ctx context.Context, cfg coordinatorConfig, reg
 			}
 			return nil
 		},
-		SubagentExecutor: subagentExecutorOrNil(cfg.Runtime, cwd),
-		MetricsConfig:    cfg.MetricsConfig,
-		MaxTurns:         cfg.MaxTurns,
-		Timeout:          cfg.Timeout,
-		MaxTokens:        cfg.MaxTokens,
-		Deadline:         cfg.Deadline,
-		AutoCompact:      cfg.ChatOptions.Config.AutoCompact,
-		AppConfig:        &cfg.ChatOptions.Config,
+		SubagentExecutor:     subagentExecutorOrNil(cfg.Runtime, cwd),
+		CodemodeDenyTools:    codemodeSettings(cfg).DenyTools,
+		CodemodeOnly:         codemodeSettings(cfg).IsOnly(),
+		CodemodeKeepDeclared: codemodeSettings(cfg).KeepDeclared,
+		MetricsConfig:        cfg.MetricsConfig,
+		MaxTurns:             cfg.MaxTurns,
+		Timeout:              cfg.Timeout,
+		MaxTokens:            cfg.MaxTokens,
+		Deadline:             cfg.Deadline,
+		AutoCompact:          cfg.ChatOptions.Config.AutoCompact,
+		AppConfig:            &cfg.ChatOptions.Config,
 	}
 }
 
@@ -846,15 +849,23 @@ func registerAgentTool(registry *tools.Registry, cfg coordinatorConfig, cwd stri
 	return nil
 }
 
+// codemodeSettings resolves the codemode config for this run: config defaults
+// first, then the TAU_CODEMODE override for headless runs. One resolver, so the
+// tool registration and the coordinator's exposure mode can't disagree.
+func codemodeSettings(cfg coordinatorConfig) tauconfig.CodemodeConfig {
+	resolved := cfg.ChatOptions.Config.Codemode.WithDefaults()
+	if enabled, ok := tauconfig.CodemodeEnabledFromEnv(); ok {
+		resolved.Enabled = enabled
+	}
+	return resolved
+}
+
 // registerCodemodeTool registers the codemode scripting tool when the config
 // enables it, or when TAU_CODEMODE overrides the config for this run. The
 // nested call policy comes from the coordinator, so a call made inside a script
 // passes the same permission filter and plugin hooks as a direct one.
 func registerCodemodeTool(registry *tools.Registry, cfg coordinatorConfig, coordinator *agent.Coordinator) error {
-	codemodeCfg := cfg.ChatOptions.Config.Codemode.WithDefaults()
-	if enabled, ok := tauconfig.CodemodeEnabledFromEnv(); ok {
-		codemodeCfg.Enabled = enabled
-	}
+	codemodeCfg := codemodeSettings(cfg)
 	if !codemodeCfg.Enabled {
 		return nil
 	}

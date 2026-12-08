@@ -54,39 +54,41 @@ type Streamer interface {
 // It receives commands from the TUI, runs the agentic turn loop,
 // and publishes events via the event bus.
 type Coordinator struct {
-	ctx               context.Context //nolint:containedctx // app-lifetime context owned by NewCoordinator/Close, not a per-request ctx
-	cancel            context.CancelFunc
-	logger            *slog.Logger
-	bus               *eventbus.Bus
-	client            *eventbus.Client
-	chatPub           *eventbus.Publisher[chat.ChatEvent]
-	pluginPub         *eventbus.Publisher[chat.PluginLifecycleEvent]
-	metricsPub        *eventbus.Publisher[chat.MetricEvent]
-	tokenSource       TokenSource
-	streamer          Streamer
-	registry          *tools.Registry
-	parallelToolCalls bool
-	interactiveUI     bool
-	uiBridge          tools.UIBridge
-	extensionReloader chat.ExtensionReloader
-	sessionManager    *sessions.Manager
-	noPersist         bool
-	autoExportJSONL   bool
-	onClose           func()
-	onPluginEvent     func(event, sessionID string, payload *api.EventPayload) *api.EventResponse
-	startupEvents     []chat.ChatEvent
-	startupEventsOnce sync.Once
-	commands          chan chat.ChatCommand
-	modelLookup       ModelLookup
-	projectDir        string
-	skillTracker      *skills.Tracker
-	skillsMgr         *skills.Manager
-	commandRegistry   *commandreg.Registry
-	lastSkillsConfig  skills.DiscoveryConfig
-	effectiveTools    map[string]bool // immutable ceiling (set at construction); nil = unrestricted
-	allowedTools      map[string]bool // active filter (intersected with effectiveTools); nil = no mode restriction
-	codemodeDenyTools []string
-	autoCompact       tauconfig.AutoCompactConfig
+	ctx                  context.Context //nolint:containedctx // app-lifetime context owned by NewCoordinator/Close, not a per-request ctx
+	cancel               context.CancelFunc
+	logger               *slog.Logger
+	bus                  *eventbus.Bus
+	client               *eventbus.Client
+	chatPub              *eventbus.Publisher[chat.ChatEvent]
+	pluginPub            *eventbus.Publisher[chat.PluginLifecycleEvent]
+	metricsPub           *eventbus.Publisher[chat.MetricEvent]
+	tokenSource          TokenSource
+	streamer             Streamer
+	registry             *tools.Registry
+	parallelToolCalls    bool
+	interactiveUI        bool
+	uiBridge             tools.UIBridge
+	extensionReloader    chat.ExtensionReloader
+	sessionManager       *sessions.Manager
+	noPersist            bool
+	autoExportJSONL      bool
+	onClose              func()
+	onPluginEvent        func(event, sessionID string, payload *api.EventPayload) *api.EventResponse
+	startupEvents        []chat.ChatEvent
+	startupEventsOnce    sync.Once
+	commands             chan chat.ChatCommand
+	modelLookup          ModelLookup
+	projectDir           string
+	skillTracker         *skills.Tracker
+	skillsMgr            *skills.Manager
+	commandRegistry      *commandreg.Registry
+	lastSkillsConfig     skills.DiscoveryConfig
+	effectiveTools       map[string]bool // immutable ceiling (set at construction); nil = unrestricted
+	allowedTools         map[string]bool // active filter (intersected with effectiveTools); nil = no mode restriction
+	codemodeDenyTools    []string
+	codemodeOnly         bool
+	codemodeKeepDeclared []string
+	autoCompact          tauconfig.AutoCompactConfig
 	// appConfig is the loaded (merged, effective) runtime config, used by
 	// ConfigCheckCommand to run a full validation report. Nil when the
 	// caller didn't supply one (tests, headless children) - the check then
@@ -243,6 +245,16 @@ type CoordinatorConfig struct {
 	// child agent behind one tool call. Empty means no deny list.
 	CodemodeDenyTools []string
 
+	// CodemodeOnly hides every tool from the model except codemode and
+	// CodemodeKeepDeclared, so tools are reachable only from a script. The
+	// tools stay registered and callable: this narrows what the model is
+	// offered, not what exists.
+	CodemodeOnly bool
+
+	// CodemodeKeepDeclared names the tools that stay declared in
+	// CodemodeOnly mode.
+	CodemodeKeepDeclared []string
+
 	// MetricsConfig controls observability export. Session tracking is
 	// always on; Dir enables file export when non-empty.
 	MetricsConfig tauconfig.MetricsConfig
@@ -310,48 +322,50 @@ func registerSubagentTool(c *Coordinator, exec SubagentExecutor) error {
 // bus client/publishers.
 func newCoordinatorStruct(ctx context.Context, cancel context.CancelFunc, cfg CoordinatorConfig, client *eventbus.Client, chatPub *eventbus.Publisher[chat.ChatEvent], pluginPub *eventbus.Publisher[chat.PluginLifecycleEvent], metricsPub *eventbus.Publisher[chat.MetricEvent], logger *slog.Logger, parallel bool) *Coordinator {
 	return &Coordinator{
-		ctx:               ctx,
-		cancel:            cancel,
-		logger:            logger,
-		bus:               cfg.Bus,
-		client:            client,
-		chatPub:           chatPub,
-		pluginPub:         pluginPub,
-		metricsPub:        metricsPub,
-		tokenSource:       cfg.TokenSource,
-		streamer:          cfg.Streamer,
-		registry:          cfg.Registry,
-		parallelToolCalls: parallel,
-		interactiveUI:     cfg.InteractiveUI,
-		extensionReloader: cfg.ExtensionReloader,
-		sessionManager:    cfg.SessionManager,
-		noPersist:         cfg.NoPersist,
-		autoExportJSONL:   cfg.AutoExportJSONL,
-		onClose:           cfg.OnClose,
-		onPluginEvent:     cfg.OnPluginEvent,
-		startupEvents:     append([]chat.ChatEvent(nil), cfg.StartupEvents...),
-		commands:          make(chan chat.ChatCommand, commandBufferSize),
-		modelLookup:       cfg.ModelLookup,
-		projectDir:        cfg.ProjectDir,
-		skillTracker:      cfg.SkillTracker,
-		skillsMgr:         cfg.SkillsManager,
-		commandRegistry:   cfg.CommandRegistry,
-		lastSkillsConfig:  cfg.SkillsDiscoveryConfig,
-		codemodeDenyTools: append([]string(nil), cfg.CodemodeDenyTools...),
-		autoCompact:       cfg.AutoCompact,
-		appConfig:         cfg.AppConfig,
-		maxTurns:          cfg.MaxTurns,
-		timeout:           cfg.Timeout,
-		maxTokens:         cfg.MaxTokens,
-		deadline:          cfg.Deadline,
-		startedAt:         time.Now(),
-		effectiveTools:    initialEffectiveTools(cfg.AllowedTools),
-		allowedTools:      nil,
-		sessions:          make(map[string]*coordinatorSession),
-		shutdown:          make(map[string]struct{}),
-		prompts:           make(map[string]chan interactivePromptResponse),
-		done:              make(chan struct{}),
-		loopDone:          make(chan struct{}),
+		ctx:                  ctx,
+		cancel:               cancel,
+		logger:               logger,
+		bus:                  cfg.Bus,
+		client:               client,
+		chatPub:              chatPub,
+		pluginPub:            pluginPub,
+		metricsPub:           metricsPub,
+		tokenSource:          cfg.TokenSource,
+		streamer:             cfg.Streamer,
+		registry:             cfg.Registry,
+		parallelToolCalls:    parallel,
+		interactiveUI:        cfg.InteractiveUI,
+		extensionReloader:    cfg.ExtensionReloader,
+		sessionManager:       cfg.SessionManager,
+		noPersist:            cfg.NoPersist,
+		autoExportJSONL:      cfg.AutoExportJSONL,
+		onClose:              cfg.OnClose,
+		onPluginEvent:        cfg.OnPluginEvent,
+		startupEvents:        append([]chat.ChatEvent(nil), cfg.StartupEvents...),
+		commands:             make(chan chat.ChatCommand, commandBufferSize),
+		modelLookup:          cfg.ModelLookup,
+		projectDir:           cfg.ProjectDir,
+		skillTracker:         cfg.SkillTracker,
+		skillsMgr:            cfg.SkillsManager,
+		commandRegistry:      cfg.CommandRegistry,
+		lastSkillsConfig:     cfg.SkillsDiscoveryConfig,
+		codemodeDenyTools:    append([]string(nil), cfg.CodemodeDenyTools...),
+		codemodeOnly:         cfg.CodemodeOnly,
+		codemodeKeepDeclared: append([]string(nil), cfg.CodemodeKeepDeclared...),
+		autoCompact:          cfg.AutoCompact,
+		appConfig:            cfg.AppConfig,
+		maxTurns:             cfg.MaxTurns,
+		timeout:              cfg.Timeout,
+		maxTokens:            cfg.MaxTokens,
+		deadline:             cfg.Deadline,
+		startedAt:            time.Now(),
+		effectiveTools:       initialEffectiveTools(cfg.AllowedTools),
+		allowedTools:         nil,
+		sessions:             make(map[string]*coordinatorSession),
+		shutdown:             make(map[string]struct{}),
+		prompts:              make(map[string]chan interactivePromptResponse),
+		done:                 make(chan struct{}),
+		loopDone:             make(chan struct{}),
 	}
 }
 

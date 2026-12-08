@@ -954,7 +954,20 @@ func (c *Coordinator) buildToolDefs() []chat.ChatToolDef {
 	c.mu.Lock()
 	effective := c.effectiveTools
 	allowed := c.allowedTools
+	codemodeOnly := c.codemodeOnly
+	keepDeclared := c.codemodeKeepDeclared
 	c.mu.Unlock()
+
+	// In codemode-only mode the model sees the scripting tool and nothing
+	// else, apart from anything the config keeps declared. Every other tool
+	// stays registered and reachable from a script: this narrows the offer,
+	// not the registry.
+	visible := map[string]bool{"codemode": true}
+	if codemodeOnly {
+		for _, name := range keepDeclared {
+			visible[name] = true
+		}
+	}
 
 	var filtered []tools.Schema
 	for _, s := range schemas {
@@ -964,6 +977,9 @@ func (c *Coordinator) buildToolDefs() []chat.ChatToolDef {
 			continue
 		}
 		if allowed != nil && !allowed[s.Name] {
+			continue
+		}
+		if codemodeOnly && !visible[s.Name] {
 			continue
 		}
 		filtered = append(filtered, s)
