@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -59,26 +58,6 @@ func TestShellTimeoutKillsWholeProcessGroup(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-}
-
-// logRecordingBridge is a UIBridge that records Log chunks, for asserting
-// the shell tool still forwards output when a bridge is supplied.
-type logRecordingBridge struct {
-	NonInteractiveBridge
-	mu   sync.Mutex
-	logs []string
-}
-
-func (b *logRecordingBridge) Log(chunk string) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.logs = append(b.logs, chunk)
-}
-
-func (b *logRecordingBridge) joined() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return strings.Join(b.logs, "")
 }
 
 // TestShellExecutorNilBridge (tau-sn6): the shell tool must tolerate a nil
