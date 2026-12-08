@@ -63,37 +63,46 @@ func (c *Coordinator) handleRunSkill(ctx context.Context, cmd chat.RunSkillComma
 		c.SetAllowedTools(nil)
 	}
 
-	c.mu.Lock()
-	session, ok := c.sessions[cmd.SessionID]
-	if ok && session != nil && session.state != nil {
-		injected := "\n\n<activated_skill name=\"" + matched.Name + "\">\n" +
-			matched.Instructions + "\n</activated_skill>"
-		session.state.SystemPrompt += injected
-		if session.state.PromptParts != nil {
-			session.state.PromptParts[PromptPartSkills] += len(injected)
-		}
-		snap := chat.CloneChatSessionState(session.state)
-		c.mu.Unlock()
-		c.emit(chat.ChatSessionSnapshotEvent{State: snap})
-	} else {
-		c.mu.Unlock()
-	}
+	c.injectActivatedSkill(cmd.SessionID, matched)
+	c.emitSkillLoadedToolEvents(cmd.SessionID, matched.Name)
+}
 
-	// Emit the Skill-tool box lifecycle so the TUI renders the lilac "loaded"
-	// feedback, mirroring the agent-invoked Skill tool path.
-	callID := "skill_" + matched.Name
+// injectActivatedSkill appends the skill's instructions to the session system
+// prompt and publishes an updated session snapshot.
+func (c *Coordinator) injectActivatedSkill(sessionID string, matched *skills.Skill) {
+	c.mu.Lock()
+	session, ok := c.sessions[sessionID]
+	if !ok || session == nil || session.state == nil {
+		c.mu.Unlock()
+		return
+	}
+	injected := "\n\n<activated_skill name=\"" + matched.Name + "\">\n" +
+		matched.Instructions + "\n</activated_skill>"
+	session.state.SystemPrompt += injected
+	if session.state.PromptParts != nil {
+		session.state.PromptParts[PromptPartSkills] += len(injected)
+	}
+	snap := chat.CloneChatSessionState(session.state)
+	c.mu.Unlock()
+	c.emit(chat.ChatSessionSnapshotEvent{State: snap})
+}
+
+// emitSkillLoadedToolEvents publishes started and completed tool events so the
+// TUI renders the loaded skill box as it does for the agent-invoked skill tool.
+func (c *Coordinator) emitSkillLoadedToolEvents(sessionID, skillName string) {
+	callID := "skill_" + skillName
 	startedAt := time.Now().UTC()
 	c.emit(chat.ChatToolExecutionStartedEvent{
-		SessionID:        cmd.SessionID,
+		SessionID:        sessionID,
 		RequestID:        "",
 		CallID:           callID,
 		ToolName:         "skill",
-		ArgumentsSummary: `{"name":"` + matched.Name + `"}`,
+		ArgumentsSummary: `{"name":"` + skillName + `"}`,
 		StartedAt:        startedAt,
 	})
 	completedAt := time.Now().UTC()
 	c.emit(chat.ChatToolExecutionCompletedEvent{
-		SessionID:     cmd.SessionID,
+		SessionID:     sessionID,
 		RequestID:     "",
 		CallID:        callID,
 		ToolName:      "skill",
