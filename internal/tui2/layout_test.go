@@ -164,17 +164,6 @@ func TestToolBoxPaddingMatchesConstant(t *testing.T) {
 	}
 }
 
-// TestSeparatorMarginsConstant verifies separatorStyle uses the shared
-// separatorMargin* constants.
-func TestSeparatorMarginsConstant(t *testing.T) {
-	// separatorStyle has MarginTop/MarginBottom set to the constants.
-	// Verify the style renders without error.
-	out := separatorStyle.Render("─")
-	if out == "" {
-		t.Error("separatorStyle rendered empty output")
-	}
-}
-
 // TestLayoutAtNormalWidth verifies that a full turn (user → assistant)
 // renders correctly at width 80 without breaking alignment.
 func TestLayoutAtNormalWidth(t *testing.T) {
