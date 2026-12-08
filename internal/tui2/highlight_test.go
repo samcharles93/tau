@@ -49,6 +49,100 @@ func TestTauGlamourConfigHasNoBackgrounds(t *testing.T) {
 	if cfg.Document.BackgroundColor != nil {
 		t.Errorf("Document has background color set")
 	}
+	for name, bg := range map[string]*string{
+		"Paragraph":      cfg.Paragraph.BackgroundColor,
+		"BlockQuote":     cfg.BlockQuote.BackgroundColor,
+		"List":           cfg.List.BackgroundColor,
+		"Heading":        cfg.Heading.BackgroundColor,
+		"H1":             cfg.H1.BackgroundColor,
+		"H2":             cfg.H2.BackgroundColor,
+		"H3":             cfg.H3.BackgroundColor,
+		"Code":           cfg.Code.BackgroundColor,
+		"Table":          cfg.Table.BackgroundColor,
+		"HorizontalRule": cfg.HorizontalRule.BackgroundColor,
+	} {
+		if bg != nil {
+			t.Errorf("%s has background color set: %q", name, *bg)
+		}
+	}
+}
+
+func TestRenderMarkdownStructuralElements(t *testing.T) {
+	m := newTestModel(&fakeRuntime{}, nil)
+
+	t.Run("unordered and nested lists", func(t *testing.T) {
+		md := "- first item\n- second item\n  - nested child\n"
+		plain := stripANSI(m.renderMarkdown(md, 80))
+		lines := strings.Split(plain, "\n")
+
+		wantLines := []string{
+			"  • first item",
+			"  • second item",
+			"    • nested child",
+		}
+		for _, want := range wantLines {
+			found := false
+			for _, ln := range lines {
+				if strings.TrimRight(ln, " ") == want {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Errorf("missing expected list line %q in:\n%q", want, plain)
+			}
+		}
+	})
+
+	t.Run("ordered lists", func(t *testing.T) {
+		md := "1. providers.Effective()\n2. newRuntimeForProviders()\n3. A single Streamer\n"
+		plain := stripANSI(m.renderMarkdown(md, 80))
+
+		for _, want := range []string{
+			"  1. providers.Effective()",
+			"  2. newRuntimeForProviders()",
+			"  3. A single Streamer",
+		} {
+			if !strings.Contains(plain, want) {
+				t.Errorf("missing expected ordered list item %q in:\n%s", want, plain)
+			}
+		}
+	})
+
+	t.Run("task lists", func(t *testing.T) {
+		md := "- [x] completed task\n- [ ] pending task\n"
+		plain := stripANSI(m.renderMarkdown(md, 80))
+		if !strings.Contains(plain, "[✓] completed task") {
+			t.Errorf("missing ticked task in:\n%s", plain)
+		}
+		if !strings.Contains(plain, "[ ] pending task") {
+			t.Errorf("missing unticked task in:\n%s", plain)
+		}
+	})
+
+	t.Run("blockquotes and horizontal rule", func(t *testing.T) {
+		md := "> quoted line\n\n---\n\nafter rule\n"
+		plain := stripANSI(m.renderMarkdown(md, 80))
+		if !strings.Contains(plain, "│ quoted line") {
+			t.Errorf("missing blockquote bar in:\n%s", plain)
+		}
+		if !strings.Contains(plain, "────────") {
+			t.Errorf("missing horizontal rule in:\n%s", plain)
+		}
+		if !strings.Contains(plain, "  after rule") {
+			t.Errorf("missing col-2 paragraph after rule in:\n%s", plain)
+		}
+	})
+
+	t.Run("tables", func(t *testing.T) {
+		md := "| Name | Role |\n| --- | --- |\n| tau | agent |\n"
+		plain := stripANSI(m.renderMarkdown(md, 80))
+		for _, want := range []string{"Name", "Role", "tau", "agent", "─", "│", "┼"} {
+			if !strings.Contains(plain, want) {
+				t.Errorf("table output missing %q:\n%s", want, plain)
+			}
+		}
+	})
 }
 
 func TestHighlightKnownLanguages(t *testing.T) {
@@ -148,7 +242,7 @@ func TestHighlightIncompleteFence(t *testing.T) {
 		t.Fatalf("failed to create renderer: %v", err)
 	}
 
-	// Unclosed fence — the opening ```go is present but no closing ``` .
+	// Unclosed fence: the opening ```go is present with no closing ```.
 	md := "```go\nfunc main() {\n\tfmt.Println(\"hello\")\n}"
 	out, err := r.Render(md)
 	if err != nil {

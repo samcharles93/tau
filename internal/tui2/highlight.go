@@ -7,94 +7,81 @@ import (
 )
 
 // tauGlamourConfig returns a glamour StyleConfig that uses Tau's semantic
-// colour palette for all markdown elements, including fenced code blocks via
-// chroma. No Background colours are set anywhere — code blocks inherit the
-// terminal background, and primary content inherits the terminal foreground.
+// color palette for all markdown elements, including fenced code blocks via
+// chroma, while populating Glamour's structural tokens for lists, tasks,
+// blockquotes, rules, and tables. No background colors are set anywhere so
+// code blocks inherit the terminal background and primary text inherits the
+// terminal foreground.
 func tauGlamourConfig() ansi.StyleConfig {
-	cfg := ansi.StyleConfig{
+	linkStyle := ansi.StylePrimitive{
+		Color:     new(hex(theme.ToneInfo)),
+		Underline: new(true),
+	}
+	return ansi.StyleConfig{
 		Document: ansi.StyleBlock{
-			StylePrimitive: ansi.StylePrimitive{},
-		},
-		Paragraph: ansi.StyleBlock{
-			StylePrimitive: ansi.StylePrimitive{},
-		},
-		Heading: ansi.StyleBlock{
-			StylePrimitive: ansi.StylePrimitive{
-				Color: new(hex(theme.AccentColor)),
-				Bold:  new(true),
-			},
-		},
-		H1: ansi.StyleBlock{
-			StylePrimitive: ansi.StylePrimitive{
-				Color: new(hex(theme.AccentColor)),
-				Bold:  new(true),
-			},
-		},
-		H2: ansi.StyleBlock{
-			StylePrimitive: ansi.StylePrimitive{
-				Color: new(hex(theme.AccentColor)),
-				Bold:  new(true),
-			},
-		},
-		H3: ansi.StyleBlock{
-			StylePrimitive: ansi.StylePrimitive{
-				Color: new(hex(theme.AccentColor)),
-				Bold:  new(true),
-			},
-		},
-		H4: ansi.StyleBlock{
-			StylePrimitive: ansi.StylePrimitive{
-				Color: new(hex(theme.AccentColor)),
-				Bold:  new(true),
-			},
-		},
-		H5: ansi.StyleBlock{
-			StylePrimitive: ansi.StylePrimitive{
-				Color: new(hex(theme.AccentColor)),
-				Bold:  new(true),
-			},
-		},
-		H6: ansi.StyleBlock{
-			StylePrimitive: ansi.StylePrimitive{
-				Color: new(hex(theme.AccentColor)),
-				Bold:  new(true),
-			},
-		},
-		Strong: ansi.StylePrimitive{
-			Bold: new(true),
-		},
-		Emph: ansi.StylePrimitive{
-			Italic: new(true),
-		},
-		Link: ansi.StylePrimitive{
-			Color:     new(hex(theme.ToneInfo)),
-			Underline: new(true),
-		},
-		LinkText: ansi.StylePrimitive{
-			Color:     new(hex(theme.ToneInfo)),
-			Underline: new(true),
-		},
-		Code: ansi.StyleBlock{
-			StylePrimitive: ansi.StylePrimitive{
-				Color: new(hex(theme.AccentColor)),
-			},
-		},
-		CodeBlock: ansi.StyleCodeBlock{
-			Chroma: tauChromaInline(),
+			BlockPrefix: "\n",
+			BlockSuffix: "\n",
 		},
 		BlockQuote: ansi.StyleBlock{
-			StylePrimitive: ansi.StylePrimitive{
-				Color: new(hex(theme.ToneMuted)),
-			},
+			Color:       new(hex(theme.ToneMuted)),
+			Indent:      new(uint(1)),
+			IndentToken: new("│ "),
 		},
+		Paragraph: ansi.StyleBlock{},
+		List:      ansi.StyleList{LevelIndent: 2},
+		Heading: ansi.StyleBlock{
+			BlockSuffix: "\n",
+			Color:       new(hex(theme.AccentColor)),
+			Bold:        new(true),
+		},
+		H1:            headingBlock(""),
+		H2:            headingBlock("## "),
+		H3:            headingBlock("### "),
+		H4:            headingBlock("#### "),
+		H5:            headingBlock("##### "),
+		H6:            headingBlock("###### "),
+		Strikethrough: ansi.StylePrimitive{CrossedOut: new(true)},
+		Strong:        ansi.StylePrimitive{Bold: new(true)},
+		Emph:          ansi.StylePrimitive{Italic: new(true)},
+		HorizontalRule: ansi.StylePrimitive{
+			Color:  new(hex(theme.SecondaryColor)),
+			Format: "\n────────\n",
+		},
+		Item:        ansi.StylePrimitive{BlockPrefix: "• "},
+		Enumeration: ansi.StylePrimitive{BlockPrefix: ". "},
+		Task: ansi.StyleTask{
+			Ticked:   "[✓] ",
+			Unticked: "[ ] ",
+		},
+		Link:     linkStyle,
+		LinkText: linkStyle,
+		Image:    linkStyle,
+		ImageText: ansi.StylePrimitive{
+			Color:  new(hex(theme.ToneMuted)),
+			Format: "Image: {{.text}} →",
+		},
+		Code:      ansi.StyleBlock{Color: new(hex(theme.AccentColor))},
+		CodeBlock: ansi.StyleCodeBlock{Chroma: tauChromaInline()},
+		Table: ansi.StyleTable{
+			CenterSeparator: new("┼"),
+			ColumnSeparator: new("│"),
+			RowSeparator:    new("─"),
+		},
+		DefinitionDescription: ansi.StylePrimitive{BlockPrefix: "\n• "},
 	}
+}
 
-	return cfg
+func headingBlock(prefix string) ansi.StyleBlock {
+	return ansi.StyleBlock{
+		Prefix: prefix,
+		Color:  new(hex(theme.AccentColor)),
+		Bold:   new(true),
+	}
 }
 
 // tauChromaInline returns the chroma configuration for fenced code blocks,
 // mapping token types to Tau's restrained semantic palette.
-// No Background colour is set on any token — code blocks inherit the
+// No Background color is set on any token; code blocks inherit the
 // terminal background without a hard-coded fill.
 func tauChromaInline() *ansi.Chroma {
 	return &ansi.Chroma{
@@ -128,7 +115,7 @@ func tauChromaInline() *ansi.Chroma {
 		GenericInserted:     chromaPrim(theme.ToneSuccess, false, false),
 		GenericStrong:       chromaPrim(theme.ToneBody, true, false),
 		GenericSubheading:   chromaPrim(theme.AccentColor, true, false),
-		// Background is deliberately omitted — no hard-coded code-block
+		// Background is deliberately omitted: no hard-coded code-block
 		// background; code blocks inherit the terminal background.
 	}
 }
@@ -146,7 +133,7 @@ func chromaPrim(c [3]uint8, bold, italic bool) ansi.StylePrimitive {
 	return prim
 }
 
-// hex returns a hex colour string (e.g. "#D19A66") from a termkit.Color.
+// hex returns a hex color string (for example "#D19A66") from an RGB triple.
 func hex(c [3]uint8) string {
 	// Use a fixed-size buffer to avoid allocations in the hot path.
 	var buf [8]byte
