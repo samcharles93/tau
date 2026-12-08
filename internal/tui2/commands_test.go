@@ -351,6 +351,7 @@ func TestCmdSummarizeInvalidArg(t *testing.T) {
 func TestCmdConfigCheckSendsCommand(t *testing.T) {
 	rt := &fakeRuntime{}
 	m := newTestModel(rt, nil)
+	m.sessionID = "sess-cfg"
 
 	for _, arg := range []string{"check", "validate"} {
 		drainCmd(m.cmdConfig(arg))
@@ -359,8 +360,13 @@ func TestCmdConfigCheckSendsCommand(t *testing.T) {
 		t.Fatalf("sent %d commands, want 2", len(rt.sent))
 	}
 	for i, c := range rt.sent {
-		if _, ok := c.(tauchat.ConfigCheckCommand); !ok {
+		cmd, ok := c.(tauchat.ConfigCheckCommand)
+		if !ok {
 			t.Errorf("sent[%d] = %T, want ConfigCheckCommand", i, c)
+			continue
+		}
+		if cmd.SessionID != "sess-cfg" {
+			t.Errorf("sent[%d].SessionID = %q, want %q", i, cmd.SessionID, "sess-cfg")
 		}
 	}
 }

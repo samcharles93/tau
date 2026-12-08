@@ -830,6 +830,7 @@ func (m *model) cmdConfig(args string) tea.Cmd {
 	case "check", "validate":
 		return tea.Batch(
 			sendCommand(m.runtime, tauchat.ConfigCheckCommand{
+				SessionID:   m.sessionID,
 				RequestedAt: time.Now().UTC(),
 			}),
 			m.setNotification("checking configuration…"),
