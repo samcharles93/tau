@@ -13,7 +13,6 @@ import (
 
 	"github.com/samcharles93/tau/internal/agent/tools"
 	"github.com/samcharles93/tau/internal/chat"
-	tauconfig "github.com/samcharles93/tau/internal/config"
 	"github.com/samcharles93/tau/pkg/plugin/api"
 )
 
@@ -54,8 +53,7 @@ func (c *Coordinator) runTurn(ctx context.Context, state chat.ChatSessionState) 
 	)
 
 	// Cumulative usage across all model iterations within this turn.
-	var turnIterations int
-	var cumulativeUsage chat.ChatUsage
+	var acc turnAccumulator
 
 	// The turn loop: call LLM, if tool_calls → execute → append → repeat.
 	for iteration := 0; ; iteration++ {
@@ -64,11 +62,19 @@ func (c *Coordinator) runTurn(ctx context.Context, state chat.ChatSessionState) 
 			return
 		}
 		var step turnStep
-		state, step = c.runTurnIteration(ctx, sessionID, requestID, state, bearerToken, iteration, &turnIterations, &cumulativeUsage)
+		state, step = c.runTurnIteration(ctx, sessionID, requestID, state, bearerToken, iteration, &acc)
 		if step != turnStepContinue {
 			return
 		}
 	}
+}
+
+// turnAccumulator tracks cumulative iteration count, token usage, and USD cost
+// across every LLM API call within a single agentic turn.
+type turnAccumulator struct {
+	iterations int
+	usage      chat.ChatUsage
+	cost       float64
 }
 
 // turnStep is the outcome of one turn-loop iteration.
@@ -196,7 +202,7 @@ func (c *Coordinator) beforeLLMCallHook(sessionID string, state chat.ChatSession
 // handling, per-call override restore, after_llm_call event, usage accounting,
 // and either turn completion (no tool calls) or tool execution and loop
 // refresh. Returns the refreshed state and the loop step.
-func (c *Coordinator) handleLLMResult(ctx context.Context, sessionID, requestID string, state chat.ChatSessionState, bearerToken string, result chat.CompletionResult, err error, iteration int, originalSystemPrompt, originalModelID string, turnIterations *int, cumulativeUsage *chat.ChatUsage) (chat.ChatSessionState, turnStep) {
+func (c *Coordinator) handleLLMResult(ctx context.Context, sessionID, requestID string, state chat.ChatSessionState, bearerToken string, result chat.CompletionResult, err error, iteration int, originalSystemPrompt, originalModelID string, acc *turnAccumulator) (chat.ChatSessionState, turnStep) {
 	if err != nil {
 		// Restore per-call overrides before error handling.
 		state.SystemPrompt = originalSystemPrompt
@@ -246,15 +252,38 @@ func (c *Coordinator) handleLLMResult(ctx context.Context, sessionID, requestID 
 		"tool_calls", len(result.ToolCalls),
 	)
 
-	// Accumulate token usage for budget enforcement and
-	// per-turn cumulative accounting.
-	c.cumulativeTokens += result.Usage.TotalTokens
-	*cumulativeUsage = addUsage(*cumulativeUsage, result.Usage)
-	*turnIterations++
+	// Normalise TotalTokens when a provider reports prompt/completion split
+	// without populating TotalTokens.
+	usage := result.Usage
+	if usage.TotalTokens == 0 && (usage.PromptTokens > 0 || usage.CompletionTokens > 0) {
+		usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
+	}
+	result.Usage = usage
+	callCost := chat.CalculateCost(state.Model.Config.Cost, usage)
+
+	// Accumulate token usage for budget enforcement, per-turn cumulative
+	// accounting, and durable session-level totals persisted on save.
+	c.cumulativeTokens += usage.TotalTokens
+	acc.usage = chat.AddUsage(acc.usage, usage)
+	acc.cost += callCost
+	acc.iterations++
+
+	c.mu.Lock()
+	if session, ok := c.sessions[sessionID]; ok && session.state.ActiveRequestID == requestID {
+		session.state.TotalUsage = chat.AddUsage(session.state.TotalUsage, usage)
+		session.state.TotalCost += callCost
+		session.state.LastUsage = usage
+	}
+	c.mu.Unlock()
+
+	// Emit per-call llm.response and llm.cost metrics immediately so every
+	// LLM iteration (including intermediate tool-calling calls) is tracked in
+	// UsageTracker and stays in lockstep with persisted session totals.
+	c.emitLLMCallMetrics(sessionID, state, result.FinishReason, usage, callCost)
 
 	// No tool calls → final response. Complete the turn.
 	if len(result.ToolCalls) == 0 {
-		c.completeTurn(sessionID, requestID, result, *turnIterations, *cumulativeUsage, time.Now().UTC())
+		c.completeTurn(sessionID, requestID, result, *acc, time.Now().UTC())
 		return state, turnStepStop
 	}
 
@@ -326,7 +355,7 @@ func (c *Coordinator) runToolCallsPhase(ctx context.Context, sessionID, requestI
 // runTurnIteration runs one LLM-call/tool-execution iteration of the turn
 // loop. It returns the refreshed session state and whether the loop should
 // continue.
-func (c *Coordinator) runTurnIteration(ctx context.Context, sessionID, requestID string, state chat.ChatSessionState, bearerToken string, iteration int, turnIterations *int, cumulativeUsage *chat.ChatUsage) (chat.ChatSessionState, turnStep) {
+func (c *Coordinator) runTurnIteration(ctx context.Context, sessionID, requestID string, state chat.ChatSessionState, bearerToken string, iteration int, acc *turnAccumulator) (chat.ChatSessionState, turnStep) {
 	if err := ctx.Err(); err != nil {
 		c.cancelTurn(sessionID, requestID, time.Now().UTC())
 		return state, turnStepStop
@@ -335,7 +364,7 @@ func (c *Coordinator) runTurnIteration(ctx context.Context, sessionID, requestID
 	// Check budget/limit enforcement.
 	c.turnCount++
 	if status, partial := c.checkLimits(sessionID, requestID); status != "" {
-		c.budgetExhausted(sessionID, requestID, status, partial, *turnIterations, *cumulativeUsage, time.Now().UTC())
+		c.budgetExhausted(sessionID, requestID, status, partial, *acc, time.Now().UTC())
 		return state, turnStepStop
 	}
 
@@ -370,7 +399,7 @@ func (c *Coordinator) runTurnIteration(ctx context.Context, sessionID, requestID
 	)
 
 	result, err := c.streamer.StreamChatCompletionFull(ctx, state, bearerToken, extraHeaders, c.llmStreamCallbacks(sessionID, requestID, &reasoningSnapshot, &toolCallSnapshots))
-	return c.handleLLMResult(ctx, sessionID, requestID, state, bearerToken, result, err, iteration, originalSystemPrompt, originalModelID, turnIterations, cumulativeUsage)
+	return c.handleLLMResult(ctx, sessionID, requestID, state, bearerToken, result, err, iteration, originalSystemPrompt, originalModelID, acc)
 }
 
 // toolLoopSoftThreshold is how many consecutive identical tool calls (same
@@ -1086,7 +1115,16 @@ func (c *Coordinator) emitToolCompleted(
 		Details:       result.Details,
 	}
 	c.emit(event)
-	state := c.getSessionState(sessionID)
+	c.mu.Lock()
+	var state chat.ChatSessionState
+	if session, ok := c.sessions[sessionID]; ok {
+		session.state.ToolCalls++
+		if result.IsError {
+			session.state.ToolErrors++
+		}
+		state = chat.CloneChatSessionState(session.state)
+	}
+	c.mu.Unlock()
 	metricLabels := make(map[string]string, len(result.MetricLabels)+9)
 	maps.Copy(metricLabels, result.MetricLabels)
 	// Authoritative correlation fields are assigned last so tool-specific
@@ -1224,30 +1262,6 @@ func isSuccessFinish(reason string) bool {
 	return reason == "stop" || reason == "tool_calls"
 }
 
-// addUsage returns the sum of two ChatUsage values, used for accumulating
-// per-turn cumulative usage across model iterations.
-func addUsage(a, b chat.ChatUsage) chat.ChatUsage {
-	return chat.ChatUsage{
-		PromptTokens:        a.PromptTokens + b.PromptTokens,
-		CompletionTokens:    a.CompletionTokens + b.CompletionTokens,
-		OutputTokens:        a.OutputTokens + b.OutputTokens,
-		TotalTokens:         a.TotalTokens + b.TotalTokens,
-		CachedTokens:        a.CachedTokens + b.CachedTokens,
-		CacheCreationTokens: a.CacheCreationTokens + b.CacheCreationTokens,
-	}
-}
-
-// computeCost calculates the USD cost of a completion from model pricing
-// and usage data. Returns 0 when pricing is not configured.
-func computeCost(costCfg tauconfig.CostConfig, usage chat.ChatUsage) float64 {
-	if costCfg.Input == 0 && costCfg.Output == 0 {
-		return 0
-	}
-	inputCost := float64(usage.PromptTokens) * costCfg.Input / chat.CostPerMillionTokens
-	outputCost := float64(usage.CompletionTokens) * costCfg.Output / chat.CostPerMillionTokens
-	return inputCost + outputCost
-}
-
 // emitMetrics publishes a MetricEvent on the bus. It is a no-op when no
 // subscribers are listening for MetricEvent, avoiding allocation on the
 // hot path (tool execution, LLM response).
@@ -1369,8 +1383,45 @@ func (c *Coordinator) getSessionState(sessionID string) chat.ChatSessionState {
 	return chat.CloneChatSessionState(session.state)
 }
 
-// emitTurnMetrics emits the LLM latency, error, response, and cost metrics
-// for a completed turn.
+// emitLLMCallMetrics publishes token usage and cache-aware USD cost metrics
+// for a single completed LLM API call.
+func (c *Coordinator) emitLLMCallMetrics(sessionID string, state chat.ChatSessionState, finishReason string, usage chat.ChatUsage, callCost float64) {
+	labels := map[string]string{
+		"provider":          state.Provider.Name,
+		"model":             state.Model.ID,
+		"prompt_tokens":     fmt.Sprintf("%d", usage.PromptTokens),
+		"completion_tokens": fmt.Sprintf("%d", usage.CompletionTokens),
+		"finish_reason":     finishReason,
+	}
+	if usage.CachedTokens > 0 {
+		labels["cached_tokens"] = fmt.Sprintf("%d", usage.CachedTokens)
+	}
+	if usage.CacheCreationTokens > 0 {
+		labels["cache_creation_tokens"] = fmt.Sprintf("%d", usage.CacheCreationTokens)
+	}
+	c.emitMetrics(chat.MetricEvent{
+		Category:  chat.MetricCategoryLLM,
+		Name:      "llm.response",
+		Value:     float64(usage.TotalTokens),
+		Unit:      "tokens",
+		Labels:    labels,
+		SessionID: sessionID,
+	})
+	if callCost > 0 {
+		c.emitMetrics(chat.MetricEvent{
+			Category:  chat.MetricCategoryLLM,
+			Name:      "llm.cost",
+			Value:     callCost,
+			Unit:      "usd",
+			Labels:    map[string]string{"provider": state.Provider.Name, "model": state.Model.ID},
+			SessionID: sessionID,
+		})
+	}
+}
+
+// emitTurnMetrics emits the turn-level wall-clock latency and non-success
+// finish-reason metrics once an agentic turn finishes. Per-call token and cost
+// metrics are emitted earlier in handleLLMResult via emitLLMCallMetrics.
 func (c *Coordinator) emitTurnMetrics(sessionID string, snapshot chat.ChatSessionState, result chat.CompletionResult, turnStartedAt time.Time) {
 	// Emit LLM latency metric when we have a turn start timestamp.
 	if !turnStartedAt.IsZero() {
@@ -1404,36 +1455,9 @@ func (c *Coordinator) emitTurnMetrics(sessionID string, snapshot chat.ChatSessio
 			SessionID: sessionID,
 		})
 	}
-
-	// Emit LLM response metrics with token counts and cost.
-	cost := computeCost(snapshot.Model.Config.Cost, result.Usage)
-	c.emitMetrics(chat.MetricEvent{
-		Category: chat.MetricCategoryLLM,
-		Name:     "llm.response",
-		Value:    float64(result.Usage.TotalTokens),
-		Unit:     "tokens",
-		Labels: map[string]string{
-			"provider":          snapshot.Provider.Name,
-			"model":             snapshot.Model.ID,
-			"prompt_tokens":     fmt.Sprintf("%d", result.Usage.PromptTokens),
-			"completion_tokens": fmt.Sprintf("%d", result.Usage.CompletionTokens),
-			"finish_reason":     result.FinishReason,
-		},
-		SessionID: sessionID,
-	})
-	if cost > 0 {
-		c.emitMetrics(chat.MetricEvent{
-			Category:  chat.MetricCategoryLLM,
-			Name:      "llm.cost",
-			Value:     cost,
-			Unit:      "usd",
-			Labels:    map[string]string{"provider": snapshot.Provider.Name, "model": snapshot.Model.ID},
-			SessionID: sessionID,
-		})
-	}
 }
 
-func (c *Coordinator) completeTurn(sessionID, requestID string, result chat.CompletionResult, turnIterations int, cumulativeUsage chat.ChatUsage, at time.Time) {
+func (c *Coordinator) completeTurn(sessionID, requestID string, result chat.CompletionResult, acc turnAccumulator, at time.Time) {
 	c.mu.Lock()
 	session, ok := c.sessions[sessionID]
 	if !ok || session.state.ActiveRequestID != requestID {
@@ -1464,9 +1488,9 @@ func (c *Coordinator) completeTurn(sessionID, requestID string, result chat.Comp
 		FinishReason:    result.FinishReason,
 		Usage:           result.Usage,
 		CompletedAt:     at,
-		TurnIterations:  turnIterations,
-		CumulativeUsage: cumulativeUsage,
-		CumulativeCost:  computeCost(snapshot.Model.Config.Cost, cumulativeUsage),
+		TurnIterations:  acc.iterations,
+		CumulativeUsage: acc.usage,
+		CumulativeCost:  acc.cost,
 	})
 
 	c.publishPluginLifecycleEvent("turn_end", sessionID, &api.EventPayload{
@@ -1663,7 +1687,7 @@ func (c *Coordinator) checkLimits(sessionID, requestID string) (status string, p
 // budgetExhausted emits a ChatResponseCompletedEvent with a budget/timed_out
 // status and the partial output flag set. It leaves the session in a
 // completed state so the caller (child entry) can persist and report result.
-func (c *Coordinator) budgetExhausted(sessionID, requestID, status string, partialOutput bool, turnIterations int, cumulativeUsage chat.ChatUsage, at time.Time) {
+func (c *Coordinator) budgetExhausted(sessionID, requestID, status string, partialOutput bool, acc turnAccumulator, at time.Time) {
 	c.mu.Lock()
 	session, ok := c.sessions[sessionID]
 	if !ok || session.state.ActiveRequestID != requestID {
@@ -1698,9 +1722,9 @@ func (c *Coordinator) budgetExhausted(sessionID, requestID, status string, parti
 		BudgetExhausted: status == "budget_exhausted",
 		TimedOut:        status == "timed_out",
 		Partial:         partialOutput,
-		TurnIterations:  turnIterations,
-		CumulativeUsage: cumulativeUsage,
-		CumulativeCost:  computeCost(snapshot.Model.Config.Cost, cumulativeUsage),
+		TurnIterations:  acc.iterations,
+		CumulativeUsage: acc.usage,
+		CumulativeCost:  acc.cost,
 	}
 	c.emit(event)
 }

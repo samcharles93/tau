@@ -401,3 +401,48 @@ func TestUsageTracker_ConcurrentSnapshotSafety(t *testing.T) {
 		return s != nil && s.TotalTokens == 100
 	}, time.Second, time.Millisecond)
 }
+
+func TestUsageTracker_AccumulatesCachedTokens(t *testing.T) {
+	tracker, pub := newHarness(t)
+
+	pub.Publish(chat.MetricEvent{
+		Category: chat.MetricCategoryLLM,
+		Name:     "llm.response",
+		Value:    33855,
+		Labels: map[string]string{
+			"prompt_tokens":         "33753",
+			"completion_tokens":     "102",
+			"cached_tokens":         "33700",
+			"cache_creation_tokens": "53",
+			"provider":              "mistral",
+			"model":                 "zai-glm-5-4",
+		},
+		SessionID: "s1",
+	})
+	pub.Publish(chat.MetricEvent{
+		Category: chat.MetricCategoryLLM,
+		Name:     "llm.response",
+		Value:    33972,
+		Labels: map[string]string{
+			"prompt_tokens":     "33917",
+			"completion_tokens": "55",
+			"cached_tokens":     "33792",
+			"provider":          "mistral",
+			"model":             "zai-glm-5-4",
+		},
+		SessionID: "s1",
+	})
+
+	require.Eventually(t, func() bool {
+		s := tracker.Snapshot("s1")
+		return s != nil && s.TurnCount == 2
+	}, time.Second, time.Millisecond)
+
+	s := tracker.Snapshot("s1")
+	require.Equal(t, 33753+33917, s.PromptTokens)
+	require.Equal(t, 102+55, s.CompletionTokens)
+	require.Equal(t, 33700+33792, s.CachedTokens)
+	require.Equal(t, 53, s.CacheCreationTokens)
+	require.Equal(t, 33855+33972, s.TotalTokens)
+	require.Equal(t, 33917, s.LastPromptTokens)
+}

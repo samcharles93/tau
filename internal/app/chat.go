@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -63,13 +64,19 @@ type ChatOptions struct {
 
 // printExitSummary prints session metadata after the TUI exits.
 func printExitSummary(ctx context.Context, m *sessions.Manager, sessionID, extra string) {
-	summaries, _, err := m.List(ctx, 1, "")
-	if err != nil || len(summaries) == 0 {
+	writeExitSummary(os.Stderr, ctx, m, sessionID, extra)
+}
+
+func writeExitSummary(w io.Writer, ctx context.Context, m *sessions.Manager, sessionID, extra string) {
+	if m == nil || m.Store() == nil || sessionID == "" {
 		return
 	}
-	// The most recent session is the one we just closed.
-	latest := summaries[0]
-	if latest.ID != sessionID {
+	// Runs on the shutdown path where ctx may already be cancelled.
+	summaryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+
+	latest, err := m.Store().Summary(summaryCtx, sessionID)
+	if err != nil {
 		return
 	}
 	// Nothing was ever sent - there's no conversation to save or resume,
@@ -78,14 +85,14 @@ func printExitSummary(ctx context.Context, m *sessions.Manager, sessionID, extra
 		return
 	}
 
-	fmt.Fprintf(os.Stderr, "\nSession %s saved - %d messages, %s tokens",
+	fmt.Fprintf(w, "\nSession %s saved - %d messages, %s tokens",
 		latest.ID, latest.MessageCount, formatTokensHuman(latest.TotalTokens))
 	if latest.Cost > 0 {
-		fmt.Fprintf(os.Stderr, ", $%.4f", latest.Cost)
+		fmt.Fprintf(w, ", $%.4f", latest.Cost)
 	}
-	fmt.Fprintf(os.Stderr, "\nResume: tau --resume %s\n", latest.ID)
+	fmt.Fprintf(w, "\nResume: tau --resume %s\n", latest.ID)
 	if extra != "" {
-		fmt.Fprintln(os.Stderr, extra)
+		fmt.Fprintln(w, extra)
 	}
 }
 
@@ -94,7 +101,7 @@ func formatTokensHuman(n int) string {
 		return fmt.Sprintf("%.1fM", float64(n)/1_000_000)
 	}
 	if n >= 1_000 {
-		return fmt.Sprintf("%dK", n/1000)
+		return fmt.Sprintf("%.1fk", float64(n)/1_000)
 	}
 	return fmt.Sprintf("%d", n)
 }

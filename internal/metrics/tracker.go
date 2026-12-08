@@ -10,9 +10,11 @@ import (
 
 // SessionTotals holds aggregated metrics for one session.
 type SessionTotals struct {
-	PromptTokens     int
-	CompletionTokens int
-	TotalTokens      int
+	PromptTokens        int
+	CompletionTokens    int
+	CachedTokens        int
+	CacheCreationTokens int
+	TotalTokens         int
 	// LastPromptTokens is the prompt-token count of the most recent llm.response
 	// turn (overwritten each turn), used to compute context-window utilisation.
 	LastPromptTokens int
@@ -72,6 +74,12 @@ func applyLLMMetric(e chat.MetricEvent, totals *SessionTotals) {
 		}
 		if completion, err := strconv.Atoi(e.Labels["completion_tokens"]); err == nil {
 			totals.CompletionTokens += completion
+		}
+		if cached, err := strconv.Atoi(e.Labels["cached_tokens"]); err == nil {
+			totals.CachedTokens += cached
+		}
+		if cacheCreation, err := strconv.Atoi(e.Labels["cache_creation_tokens"]); err == nil {
+			totals.CacheCreationTokens += cacheCreation
 		}
 		if provider, ok := e.Labels["provider"]; ok {
 			totals.LastProvider = provider

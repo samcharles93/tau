@@ -1,12 +1,15 @@
 package agent
 
 import (
+	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/samcharles93/tau/internal/agent/tools"
 	"github.com/samcharles93/tau/internal/chat"
 	"github.com/samcharles93/tau/internal/config"
 )
@@ -129,4 +132,78 @@ func TestHandleContextUsageUnknownSession(t *testing.T) {
 	require.Equal(t, "nope", evt.SessionID)
 	require.Equal(t, "session not found", evt.Message)
 	require.False(t, evt.Fatal)
+}
+
+func TestHandleContextUsagePopulatesToolSchemasWhenIdle(t *testing.T) {
+	bus := newTestBus(t)
+	registry := tools.NewRegistry()
+	require.NoError(t, registry.Register(tools.Tool{
+		Schema: tools.Schema{
+			Name:        "read_file",
+			Description: strings.Repeat("d", 400),
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}}}`),
+		},
+		Execute: func(context.Context, json.RawMessage, tools.UIBridge) (tools.Result, error) {
+			return tools.Result{Content: "ok"}, nil
+		},
+	}))
+	require.NoError(t, registry.Register(tools.Tool{
+		Schema: tools.Schema{
+			Name:        "codemode",
+			Description: strings.Repeat("c", 800),
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"code":{"type":"string"}}}`),
+		},
+		Execute: func(context.Context, json.RawMessage, tools.UIBridge) (tools.Result, error) {
+			return tools.Result{Content: "ok"}, nil
+		},
+	}))
+
+	c, err := NewCoordinator(context.Background(), CoordinatorConfig{
+		Bus: bus,
+		TokenSource: func(context.Context, config.ProviderConfig) (string, error) {
+			return "token", nil
+		},
+		Streamer: &summarizeTestStreamer{},
+		Registry: registry,
+	})
+	require.NoError(t, err)
+	t.Cleanup(c.Close)
+
+	sub, err := c.SubscribeEvents()
+	require.NoError(t, err)
+
+	state := addSummarizeTestSession(t, c, "sess-idle-tools", "hello")
+	state.SystemPrompt = strings.Repeat("s", 400)
+	state.Model.Config.ContextWindow = 8192
+	// Idle session: state.Tools has never been populated by runTurnIteration.
+	require.Empty(t, state.Tools)
+
+	require.NoError(t, c.Send(chat.ContextUsageCommand{
+		SessionID:   "sess-idle-tools",
+		RequestedAt: time.Now().UTC(),
+	}))
+
+	evt := drainUntil[chat.ContextUsageEvent](t, sub, 3*time.Second, func(e chat.ChatEvent) bool {
+		ce, ok := e.(chat.ContextUsageEvent)
+		return ok && ce.SessionID == "sess-idle-tools"
+	})
+
+	wantToolTokens := toolSchemaTokens(c.buildToolDefs())
+	require.Greater(t, wantToolTokens, 0)
+	require.Equal(t, wantToolTokens, contextPart(t, evt, "Tool schemas"))
+	require.GreaterOrEqual(t, evt.Total, wantToolTokens)
+
+	// Narrowing AllowedTools must be reflected in the next /context report too.
+	c.SetAllowedTools([]string{"read_file"})
+	require.NoError(t, c.Send(chat.ContextUsageCommand{
+		SessionID:   "sess-idle-tools",
+		RequestedAt: time.Now().UTC(),
+	}))
+	filteredEvt := drainUntil[chat.ContextUsageEvent](t, sub, 3*time.Second, func(e chat.ChatEvent) bool {
+		ce, ok := e.(chat.ContextUsageEvent)
+		return ok && ce.SessionID == "sess-idle-tools"
+	})
+	filteredTokens := contextPart(t, filteredEvt, "Tool schemas")
+	require.Greater(t, filteredTokens, 0)
+	require.Less(t, filteredTokens, wantToolTokens)
 }

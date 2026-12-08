@@ -32,6 +32,13 @@ func (c *Coordinator) handleContextUsage(_ context.Context, cmd chat.ContextUsag
 	state := chat.CloneChatSessionState(session.state)
 	c.mu.Unlock()
 
+	// state.Tools is only populated on the local copy inside runTurnIteration,
+	// so idle sessions carry an empty slice; build the active tool definitions
+	// on demand so /context includes tool schema token overhead.
+	if len(state.Tools) == 0 && c.registry != nil {
+		state.Tools = c.buildToolDefs()
+	}
+
 	c.emit(contextUsageEvent(&state, now))
 }
 

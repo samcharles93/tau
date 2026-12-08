@@ -74,7 +74,14 @@ func (s *SQLiteStore) Save(ctx context.Context, state chat.ChatSessionState, dur
 	}
 	defer func() { _ = tx.Rollback() }() //nolint:errcheck // rollback after commit is a no-op
 
-	cost := calculateCost(state.Model.Config, state.LastUsage)
+	usage := state.TotalUsage
+	if usage == (chat.ChatUsage{}) {
+		usage = state.LastUsage
+	}
+	cost := state.TotalCost
+	if cost == 0 {
+		cost = calculateCost(state.Model.Config, usage)
+	}
 
 	_, err = tx.ExecContext(
 		ctx, `
@@ -96,6 +103,8 @@ func (s *SQLiteStore) Save(ctx context.Context, state chat.ChatSessionState, dur
 			total_tokens       = excluded.total_tokens,
 			cost               = excluded.cost,
 			duration_ms        = excluded.duration_ms,
+			tool_calls         = excluded.tool_calls,
+			tool_errors        = excluded.tool_errors,
 			system_prompt      = excluded.system_prompt,
 			parent_session_id  = excluded.parent_session_id,
 			agent_instance_id  = excluded.agent_instance_id,
@@ -108,15 +117,15 @@ func (s *SQLiteStore) Save(ctx context.Context, state chat.ChatSessionState, dur
 		formatTime(state.UpdatedAt),
 		string(state.Status),
 		len(state.Messages),
-		state.LastUsage.PromptTokens,
-		state.LastUsage.CompletionTokens,
-		state.LastUsage.CachedTokens,
-		state.LastUsage.CacheCreationTokens,
-		state.LastUsage.TotalTokens,
+		usage.PromptTokens,
+		usage.CompletionTokens,
+		usage.CachedTokens,
+		usage.CacheCreationTokens,
+		usage.TotalTokens,
 		cost,
 		duration.Milliseconds(),
-		0, // tool_calls - populated from tracker snapshot on close
-		0, // tool_errors
+		state.ToolCalls,
+		state.ToolErrors,
 		state.SystemPrompt,
 		nullString(state.ParentSessionID),
 		nullString(state.AgentInstanceID),
@@ -188,14 +197,21 @@ func (s *SQLiteStore) Load(ctx context.Context, id string) (chat.ChatSessionStat
 		parentID                                                        sql.NullString
 		agentInstID                                                     sql.NullString
 		messageCount                                                    int
+		inputTokens, outputTokens, cacheRead, cacheWrite, totalTokens   int
+		cost                                                            float64
+		toolCalls, toolErrors                                           int
 	}
 	err := s.db.QueryRowContext(ctx, `
 		SELECT model_id, provider, created_at, updated_at, status, system_prompt,
-		       message_count, parent_session_id, agent_instance_id
+		       message_count, parent_session_id, agent_instance_id,
+		       input_tokens, output_tokens, cache_read, cache_write, total_tokens,
+		       cost, tool_calls, tool_errors
 		FROM sessions WHERE id = ?
 	`, id).Scan(
 		&row.modelID, &row.provider, &row.createdStr, &row.updatedStr,
 		&row.status, &row.systemPrompt, &row.messageCount, &row.parentID, &row.agentInstID,
+		&row.inputTokens, &row.outputTokens, &row.cacheRead, &row.cacheWrite, &row.totalTokens,
+		&row.cost, &row.toolCalls, &row.toolErrors,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -237,8 +253,18 @@ func (s *SQLiteStore) Load(ctx context.Context, id string) (chat.ChatSessionStat
 		AgentInstanceID: row.agentInstID.String,
 		Status:          chat.ChatSessionStatus(row.status),
 		Messages:        messages,
-		CreatedAt:       createdAt,
-		UpdatedAt:       updatedAt,
+		TotalUsage: chat.ChatUsage{
+			PromptTokens:        row.inputTokens,
+			CompletionTokens:    row.outputTokens,
+			CachedTokens:        row.cacheRead,
+			CacheCreationTokens: row.cacheWrite,
+			TotalTokens:         row.totalTokens,
+		},
+		TotalCost:  row.cost,
+		ToolCalls:  row.toolCalls,
+		ToolErrors: row.toolErrors,
+		CreatedAt:  createdAt,
+		UpdatedAt:  updatedAt,
 	}, nil
 }
 
@@ -1056,29 +1082,10 @@ func decodeAttachments(jsonStr string) []chat.ChatAttachment {
 	return attachments
 }
 
-// calculateCost estimates session cost from usage and model pricing.
-// Returns 0 if cost config is unavailable.
-//
-// usage.PromptTokens is the total prompt token count and already includes
-// CachedTokens and CacheCreationTokens as subsets (see chat.Usage and
-// ai-sdk's usageFromWire for why this holds across providers); the
-// uncached portion is priced at cost.Input, cache reads at the
-// (cheaper) cost.CacheRead, and cache writes at the (pricier)
-// cost.CacheWrite. Both default to 0 for providers/configs with no
-// cache pricing, in which case cached tokens are silently unpriced
-// rather than double-counted at the base input rate.
+// calculateCost estimates session cost from usage and model pricing via the
+// shared chat.CalculateCost helper so persisted costs match live metrics.
 func calculateCost(cfg config.ModelConfig, usage chat.ChatUsage) float64 {
-	cost := cfg.Cost
-	if cost.Input == 0 && cost.Output == 0 {
-		return 0
-	}
-	// Prices are per 1M tokens.
-	uncachedPrompt := usage.PromptTokens - usage.CachedTokens - usage.CacheCreationTokens
-	inputCost := float64(uncachedPrompt) * cost.Input / 1_000_000
-	cacheReadCost := float64(usage.CachedTokens) * cost.CacheRead / 1_000_000
-	cacheWriteCost := float64(usage.CacheCreationTokens) * cost.CacheWrite / 1_000_000
-	outputCost := float64(usage.CompletionTokens) * cost.Output / 1_000_000
-	return inputCost + cacheReadCost + cacheWriteCost + outputCost
+	return chat.CalculateCost(cfg.Cost, usage)
 }
 
 func nullString(s string) any {

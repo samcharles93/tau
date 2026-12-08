@@ -1349,8 +1349,19 @@ type ChatSessionState struct {
 	LastFinishReason string            `json:"last_finish_reason,omitempty"`
 	LastError        string            `json:"last_error,omitempty"`
 	LastUsage        ChatUsage         `json:"last_usage"`
-	CreatedAt        time.Time         `json:"created_at"`
-	UpdatedAt        time.Time         `json:"updated_at"`
+	// TotalUsage accumulates token usage across every LLM call in the session
+	// (including intermediate tool-calling iterations and turns persisted before
+	// --resume). Unlike LastUsage, it is never cleared on BeginTurn, CancelTurn,
+	// or FailTurn.
+	TotalUsage ChatUsage `json:"total_usage"`
+	// TotalCost accumulates the USD cost of every LLM call in the session,
+	// computed per call with the model pricing active at the time of that call.
+	TotalCost float64 `json:"total_cost,omitempty"`
+	// ToolCalls and ToolErrors count tool executions completed in the session.
+	ToolCalls  int       `json:"tool_calls,omitempty"`
+	ToolErrors int       `json:"tool_errors,omitempty"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
 	// ParentSessionID links this session to its parent for conversation
 	// branching / traceability. Empty means root session. Immutable after creation.
 	ParentSessionID string `json:"parent_session_id,omitempty"`

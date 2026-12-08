@@ -708,3 +708,93 @@ func TestSQLiteStore_MigrationV10AddsAttachmentsColumn(t *testing.T) {
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_version`).Scan(&v))
 	assert.Equal(t, store.CurrentSchemaVersion(), v)
 }
+
+func TestSQLiteStore_TotalUsageCostAndToolsRoundTrip(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+
+	state := chatSessionFixture("usage-session", "zai-glm-5-4", "mistral")
+	state.Model.Config.Cost = config.CostConfig{
+		Input:     1.4,
+		Output:    4.4,
+		CacheRead: 0.14,
+	}
+	state.Messages = []chat.ChatMessage{
+		{Role: chat.ChatRoleUser, Content: "hi"},
+		{Role: chat.ChatRoleAssistant, Content: "hello"},
+	}
+	// LastUsage is only the last call; TotalUsage/TotalCost carry the full session.
+	state.LastUsage = chat.ChatUsage{
+		PromptTokens:     33917,
+		CompletionTokens: 55,
+		CachedTokens:     33792,
+		TotalTokens:      33972,
+	}
+	state.TotalUsage = chat.ChatUsage{
+		PromptTokens:        135250,
+		CompletionTokens:    263,
+		CachedTokens:        101242,
+		CacheCreationTokens: 0,
+		TotalTokens:         135513,
+	}
+	state.TotalCost = 0.06294
+	state.ToolCalls = 2
+	state.ToolErrors = 1
+
+	require.NoError(t, s.Save(ctx, state, 15*time.Second))
+
+	sum, err := s.Summary(ctx, "usage-session")
+	require.NoError(t, err)
+	assert.Equal(t, 135250, sum.InputTokens)
+	assert.Equal(t, 263, sum.OutputTokens)
+	assert.Equal(t, 135513, sum.TotalTokens)
+	assert.InDelta(t, 0.06294, sum.Cost, 1e-9)
+	assert.Equal(t, 2, sum.ToolCalls)
+	assert.Equal(t, 1, sum.ToolErrors)
+
+	// Load must restore cumulative totals so resumed sessions accumulate rather than reset.
+	loaded, err := s.Load(ctx, "usage-session")
+	require.NoError(t, err)
+	assert.Equal(t, state.TotalUsage, loaded.TotalUsage)
+	assert.InDelta(t, 0.06294, loaded.TotalCost, 1e-9)
+	assert.Equal(t, 2, loaded.ToolCalls)
+	assert.Equal(t, 1, loaded.ToolErrors)
+
+	// ON CONFLICT update must also update tool_calls and tool_errors.
+	state.ToolCalls = 5
+	state.ToolErrors = 2
+	state.TotalUsage.TotalTokens = 140000
+	state.TotalCost = 0.07123
+	require.NoError(t, s.Save(ctx, state, 20*time.Second))
+
+	sum2, err := s.Summary(ctx, "usage-session")
+	require.NoError(t, err)
+	assert.Equal(t, 140000, sum2.TotalTokens)
+	assert.InDelta(t, 0.07123, sum2.Cost, 1e-9)
+	assert.Equal(t, 5, sum2.ToolCalls)
+	assert.Equal(t, 2, sum2.ToolErrors)
+}
+
+func TestSQLiteStore_CachedCostFallback(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+
+	state := chatSessionFixture("cached-cost", "zai-glm-5-4", "mistral")
+	state.Model.Config.Cost = config.CostConfig{
+		Input:     1.4,
+		Output:    4.4,
+		CacheRead: 0.14,
+	}
+	state.Messages = []chat.ChatMessage{{Role: chat.ChatRoleUser, Content: "cached"}}
+	state.LastUsage = chat.ChatUsage{
+		PromptTokens:     33917,
+		CompletionTokens: 55,
+		CachedTokens:     33792,
+		TotalTokens:      33972,
+	}
+	require.NoError(t, s.Save(ctx, state, time.Second))
+
+	sum, err := s.Summary(ctx, "cached-cost")
+	require.NoError(t, err)
+	assert.InDelta(t, 0.00514788, sum.Cost, 1e-9)
+}
