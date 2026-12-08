@@ -578,8 +578,13 @@ Use this section to quickly find the right files for a given change.
     `compactionToolResultChars` (2000) before it reaches the summarisation request, appending a marker with the dropped
     count. Tool results are the largest context contributors, so sending them whole would make the summarizer pay for
     the content it exists to remove.
-  - **Auto-compaction**: `auto_compact.enabled`, `threshold_ratio`, `target_ratio`, and optional `model` configure
-    coordinator-level history compaction before LLM calls.
+  - **Auto-compaction**: `auto_compact.enabled`, `threshold_ratio`, `target_ratio`, `reserve_tokens`, `model`, and
+    `model_overrides` (per-`provider/model` reserve) configure coordinator-level history compaction before LLM calls.
+    `autoCompactThreshold` (`internal/agent/compact.go`) evaluates the proportional (`threshold_ratio`) and absolute
+    (`contextWindow - reserve`) triggers and takes whichever fires first, reporting the winner as the `trigger` label on
+    the `session.auto_compacted` metric. A reserve at or above the window is ignored (the ratio takes over) rather than
+    compacting every turn; `autoCompactWarnings` and a once-per-session notification say so. `CheckAll` rejects a
+    negative reserve or a malformed `model_overrides` key.
 - `internal/config/codemode.go` - `CodemodeConfig` (the `codemode:` block): enabled, mode (`on`/`only`), timeout,
   output and declaration budgets, call and concurrency caps, deny list and keep-declared list. `WithDefaults()` is the
   single source of the numbers, `CodemodeEnabledFromEnv()` reads `TAU_CODEMODE`, and `codemodeWarnings()` feeds

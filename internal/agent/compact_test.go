@@ -175,3 +175,177 @@ func TestAutoCompactUsesCompactModelContextWindow(t *testing.T) {
 		require.Equal(t, 50, streamer.seen[0].Parameters.MaxTokens, "fallback must use the session model's window (200 * 0.25)")
 	})
 }
+
+// TestAutoCompactThreshold pins the reserve-vs-ratio trigger selection. The
+// reserve rule leaves room for the largest reply; the ratio is the older
+// proportional budget; whichever fires first wins.
+func TestAutoCompactThreshold(t *testing.T) {
+	base := config.AutoCompactConfig{Enabled: true, ThresholdRatio: 0.75}
+	stateFor := func(provider, model string) chat.ChatSessionState {
+		return chat.ChatSessionState{
+			Provider: config.ProviderConfig{Name: provider},
+			Model:    chat.ChatModelRef{ID: model},
+		}
+	}
+
+	cases := []struct {
+		name        string
+		cfg         config.AutoCompactConfig
+		provider    string
+		model       string
+		window      int
+		wantTokens  int
+		wantTrigger string
+		wantIgnored int
+	}{
+		{
+			name:        "reserve wins on a small window",
+			cfg:         base,
+			provider:    "deepseek",
+			model:       "flash",
+			window:      32000,
+			wantTokens:  32000 - config.DefaultAutoCompactReserveTokens,
+			wantTrigger: triggerReserve,
+		},
+		{
+			name:        "ratio wins on a large window",
+			cfg:         base,
+			provider:    "openai",
+			model:       "big",
+			window:      1000000,
+			wantTokens:  750000,
+			wantTrigger: triggerRatio,
+		},
+		{
+			name:        "explicit zero reserve falls back to the ratio",
+			cfg:         base.WithReserveTokens(0),
+			provider:    "deepseek",
+			model:       "flash",
+			window:      32000,
+			wantTokens:  24000,
+			wantTrigger: triggerRatio,
+		},
+		{
+			name:        "override applies to its own model only",
+			cfg:         withOverrides(base, map[string]int{"openai/big": 400000}),
+			provider:    "openai",
+			model:       "big",
+			window:      1000000,
+			wantTokens:  600000,
+			wantTrigger: triggerReserve,
+		},
+		{
+			name:        "other models keep the default reserve",
+			cfg:         withOverrides(base, map[string]int{"openai/big": 400000}),
+			provider:    "openai",
+			model:       "small",
+			window:      32000,
+			wantTokens:  32000 - config.DefaultAutoCompactReserveTokens,
+			wantTrigger: triggerReserve,
+		},
+		{
+			name:        "reserve larger than the window is ignored, not obeyed",
+			cfg:         base.WithReserveTokens(40000),
+			provider:    "deepseek",
+			model:       "flash",
+			window:      32000,
+			wantTokens:  24000,
+			wantTrigger: triggerRatio,
+			wantIgnored: 40000,
+		},
+		{
+			name:       "unknown window disables compaction",
+			cfg:        base,
+			provider:   "deepseek",
+			model:      "flash",
+			window:     0,
+			wantTokens: 0,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tokens, trigger, ignored := autoCompactThreshold(tc.cfg, stateFor(tc.provider, tc.model), tc.window)
+			require.Equal(t, tc.wantTokens, tokens)
+			require.Equal(t, tc.wantTrigger, trigger)
+			require.Equal(t, tc.wantIgnored, ignored)
+		})
+	}
+}
+
+// withOverrides copies base with per-model reserves attached.
+func withOverrides(base config.AutoCompactConfig, overrides map[string]int) config.AutoCompactConfig {
+	base.ModelOverrides = overrides
+	return base
+}
+
+// TestMaybeAutoCompactReserveTriggerFires proves the reserve rule is what
+// starts compaction: the same history is over the reserve threshold
+// (contextWindow - reserve) but under the 75% ratio threshold, so it only
+// compacts with the reserve trigger enabled.
+func TestMaybeAutoCompactReserveTriggerFires(t *testing.T) {
+	// 40000-token window: reserve threshold 40000-16384 = 23616, ratio
+	// threshold 40000*0.75 = 30000. ~24500 estimated tokens sits between them.
+	const window = 40000
+	filler := strings.Repeat("x", 24500) // ~6100 tokens per message
+
+	newCoordinator := func(t *testing.T, cfg config.AutoCompactConfig) *Coordinator {
+		bus := newTestBus(t)
+		coordinator, err := NewCoordinator(context.Background(), CoordinatorConfig{
+			Bus:         bus,
+			TokenSource: func(context.Context, config.ProviderConfig) (string, error) { return "", nil },
+			Streamer:    &compactTestStreamer{},
+			Registry:    tools.NewRegistry(),
+			AutoCompact: cfg,
+		})
+		require.NoError(t, err)
+		t.Cleanup(coordinator.Close)
+		return coordinator
+	}
+
+	newState := func(t *testing.T) *chat.ChatSessionState {
+		now := time.Now().UTC()
+		state, err := chat.NewChatSessionState("session-reserve", chat.ChatSessionConfig{
+			Provider: config.ProviderConfig{Name: "test", BaseURL: "https://example.test", Auth: config.AuthConfig{Type: config.AuthTypeNone}},
+			Model:    chat.ChatModelRef{ID: "model", Config: config.ModelConfig{ContextWindow: window}},
+		}, now)
+		require.NoError(t, err)
+		state.Status = chat.ChatSessionStreaming
+		state.ActiveRequestID = "req-1"
+		// autoCompactMinMessages is 4, so the history has to be at least that.
+		state.Messages = []chat.ChatMessage{
+			{ID: chat.NewMessageID(), Role: chat.ChatRoleUser, Content: filler, CreatedAt: now},
+			{ID: chat.NewMessageID(), Role: chat.ChatRoleAssistant, Content: filler, CreatedAt: now},
+			{ID: chat.NewMessageID(), Role: chat.ChatRoleUser, Content: filler, CreatedAt: now},
+			{ID: chat.NewMessageID(), Role: chat.ChatRoleAssistant, Content: filler, CreatedAt: now},
+			{ID: chat.NewMessageID(), Role: chat.ChatRoleUser, Content: "current request", CreatedAt: now},
+		}
+		return state
+	}
+
+	base := config.AutoCompactConfig{Enabled: true, ThresholdRatio: 0.75, TargetRatio: 0.1}
+
+	t.Run("reserve trigger compacts between the two thresholds", func(t *testing.T) {
+		c := newCoordinator(t, base)
+		state := newState(t)
+		c.mu.Lock()
+		c.sessions[state.SessionID] = &coordinatorSession{state: state}
+		c.mu.Unlock()
+
+		_, ok, err := c.maybeAutoCompact(context.Background(), *state, "")
+		require.NoError(t, err)
+		require.True(t, ok, "history over contextWindow-reserve must compact even though it is under the ratio threshold")
+	})
+
+	t.Run("ratio only leaves the same history alone", func(t *testing.T) {
+		c := newCoordinator(t, base.WithReserveTokens(0))
+		state := newState(t)
+		c.mu.Lock()
+		c.sessions[state.SessionID] = &coordinatorSession{state: state}
+		c.mu.Unlock()
+
+		_, ok, err := c.maybeAutoCompact(context.Background(), *state, "")
+		require.NoError(t, err)
+		require.False(t, ok, "with the reserve disabled the 75%% ratio threshold is not reached, so nothing compacts")
+	})
+}

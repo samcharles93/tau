@@ -98,6 +98,38 @@ updates:
 > from update checks. Only release builds downloaded from GitHub releases are
 > eligible. See `tau update --help` for the manual update flow.
 
+## Auto-Compaction
+
+The `auto_compact` section summarises conversation history before an LLM request once the request is estimated to
+approach the model's context window. Byte counts are rough estimates at four characters per token; the system prompt and
+tool schemas count towards the estimate and can't be compacted away.
+
+```yaml
+auto_compact:
+  enabled: true
+  threshold_ratio: 0.75
+  target_ratio: 0.35
+  reserve_tokens: 16384
+  model: small-summariser
+  model_overrides:
+    openai/gpt-5.4: 400000
+```
+
+| Key | Default | Meaning |
+|:---|:---|:---|
+| `enabled` | `false` | Turns auto-compaction on. |
+| `threshold_ratio` | `0.75` | Compact when the estimate passes this share of the window. |
+| `target_ratio` | `0.35` | Size of the summary, as a share of the window. |
+| `reserve_tokens` | `16384` | Compact when the estimate passes `context_window - reserve_tokens`, leaving room for the largest reply the model produces. `0` disables this trigger and leaves the ratio in charge. |
+| `model` | session model | Model that writes the summary. |
+| `model_overrides` | none | Per-model `reserve_tokens`, keyed `provider/model`. |
+
+Both triggers are evaluated and whichever fires first wins, so a small window compacts earlier than 75% (a 32k window
+with the default reserve compacts at 16k, leaving 16k for the reply) while a 1M window keeps the ratio. A reserve at or
+greater than the window would compact on every turn: it is ignored, the ratio takes over, and both `tau config check`
+and a once-per-session notification say so. The `trigger` label on the `session.auto_compacted` metric records which rule
+actually fired.
+
 ## Codemode
 
 The `codemode` section configures the scripting tool: model-written JavaScript that calls tau's own tools, with only the

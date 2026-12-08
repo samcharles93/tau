@@ -1651,3 +1651,157 @@ func TestLoadConfigUnvalidatedReportsAllIssuesInsteadOfFirst(t *testing.T) {
 		t.Errorf("errs[1] = %q, want updates mode error", errs[1])
 	}
 }
+
+// TestAutoCompactEffectiveReserve pins the reserve semantics: unset means the
+// default headroom, an explicit 0 disables the reserve trigger, and a
+// per-model override wins over the global reserve for that model alone.
+func TestAutoCompactEffectiveReserve(t *testing.T) {
+	var unset AutoCompactConfig
+	// Built through YAML, the way a real config arrives.
+	if err := yaml.Unmarshal([]byte("enabled: true\n"), &unset); err != nil {
+		t.Fatalf("Unmarshal() error = %v", err)
+	}
+
+	var disabled AutoCompactConfig
+	if err := yaml.Unmarshal([]byte("enabled: true\nreserve_tokens: 0\n"), &disabled); err != nil {
+		t.Fatalf("Unmarshal() error = %v", err)
+	}
+
+	var overridden AutoCompactConfig
+	if err := yaml.Unmarshal([]byte(`
+enabled: true
+reserve_tokens: 8192
+model_overrides:
+  openai/big: 400000
+  openai/off: 0
+`), &overridden); err != nil {
+		t.Fatalf("Unmarshal() error = %v", err)
+	}
+
+	tests := []struct {
+		name     string
+		cfg      AutoCompactConfig
+		provider string
+		model    string
+		want     int
+		wantOK   bool
+	}{
+		{"unset uses the default reserve", unset, "deepseek", "flash", DefaultAutoCompactReserveTokens, true},
+		{"explicit zero disables the reserve trigger", disabled, "deepseek", "flash", 0, false},
+		{"global reserve applies to an unlisted model", overridden, "deepseek", "flash", 8192, true},
+		{"override wins for its own model", overridden, "openai", "big", 400000, true},
+		{"an override of zero disables it for that model", overridden, "openai", "off", 0, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := tc.cfg.EffectiveReserve(tc.provider, tc.model)
+			if got != tc.want || ok != tc.wantOK {
+				t.Errorf("EffectiveReserve(%q, %q) = (%d, %v), want (%d, %v)", tc.provider, tc.model, got, ok, tc.want, tc.wantOK)
+			}
+		})
+	}
+}
+
+// TestCheckAllValidatesAutoCompactReserve covers the rejection cases and the
+// "reserve leaves no room" warning tau config check has to report.
+func TestCheckAllValidatesAutoCompactReserve(t *testing.T) {
+	var cfg Config
+	err := yaml.Unmarshal([]byte(`
+auto_compact:
+  enabled: true
+  reserve_tokens: -5
+  model_overrides:
+    no-slash: 100
+    deepseek/flash: -1
+`), &cfg)
+	if err != nil {
+		t.Fatalf("Unmarshal() error = %v", err)
+	}
+
+	msgs := make([]string, 0, 3)
+	for _, issue := range CheckAll(cfg) {
+		msgs = append(msgs, issue.Message)
+	}
+	joined := strings.Join(msgs, "\n")
+	for _, want := range []string{
+		"reserve_tokens: -5 is negative",
+		`key "no-slash" must be provider/model`,
+		`model_overrides["deepseek/flash"]: -1 is negative`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("CheckAll() issues missing %q; got:\n%s", want, joined)
+		}
+	}
+
+	// A reserve that swallows a configured model's whole window is a warning,
+	// because the reserve trigger would never find a threshold to fire at.
+	var small Config
+	err = yaml.Unmarshal([]byte(`
+auto_compact:
+  enabled: true
+providers:
+  - name: local
+    base_url: https://localhost.test
+    auth:
+      type: none
+    models:
+      - id: tiny
+        context_window: 8192
+`), &small)
+	if err != nil {
+		t.Fatalf("Unmarshal() error = %v", err)
+	}
+	var warned bool
+	for _, issue := range CheckAll(small) {
+		if issue.Severity == IssueSeverityWarning && strings.Contains(issue.Message, "leaves no room in local/tiny") {
+			warned = true
+		}
+	}
+	if !warned {
+		t.Errorf("CheckAll() should warn that the default reserve leaves no room in a 8192-token window; got %+v", CheckAll(small))
+	}
+}
+
+// TestLoadConfigMergesAutoCompactReserve checks local overrides for the reserve
+// and per-model reserves reach the merged config.
+func TestLoadConfigMergesAutoCompactReserve(t *testing.T) {
+	configDir := t.TempDir()
+	projectDir := t.TempDir()
+	t.Setenv("TAU_CONFIG_DIR", configDir)
+	if err := os.WriteFile(filepath.Join(configDir, "config.yaml"), []byte(`
+providers:
+  - name: deepseek
+    base_url: https://api.deepseek.test
+    auth:
+      type: none
+auto_compact:
+  enabled: true
+  reserve_tokens: 4096
+  model_overrides:
+    deepseek/flash: 2048
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, ".tau.yaml"), []byte(`
+auto_compact:
+  reserve_tokens: 1024
+  model_overrides:
+    openai/big: 200000
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := LoadConfigFrom(projectDir)
+	if err != nil {
+		t.Fatalf("LoadConfigFrom() error = %v", err)
+	}
+	if got, _ := cfg.AutoCompact.EffectiveReserve("deepseek", "flash"); got != 2048 {
+		t.Errorf("global override lost: reserve for deepseek/flash = %d, want 2048", got)
+	}
+	if got, _ := cfg.AutoCompact.EffectiveReserve("openai", "big"); got != 200000 {
+		t.Errorf("local override missing: reserve for openai/big = %d, want 200000", got)
+	}
+	if got, _ := cfg.AutoCompact.EffectiveReserve("other", "model"); got != 1024 {
+		t.Errorf("local reserve should win: reserve = %d, want 1024", got)
+	}
+}

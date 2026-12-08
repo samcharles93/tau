@@ -19,6 +19,47 @@ const (
 	estimatedCharsPerToken           = 4
 )
 
+// autoCompactTrigger names the rule that decided to compact. It rides the
+// session.auto_compacted metric label and the log line so an operator can tell
+// which budget was actually hit.
+const (
+	triggerReserve = "reserve"
+	triggerRatio   = "ratio"
+)
+
+// autoCompactThreshold picks the token count at which compaction starts, and
+// which rule produced it. The reserve rule leaves a fixed number of tokens for
+// the reply (contextWindow - reserve), which is the only way to say "room for
+// the largest answer this model produces"; the ratio rule is the older
+// proportional budget. Whichever triggers first wins, so a configured ratio
+// keeps compacting when it is the more eager of the two.
+//
+// A reserve at or above the window leaves no usable threshold at all (it would
+// compact on every turn). Rather than do that, it is ignored and the ratio
+// takes over; ignoredReserve reports that reserve value so the caller can say
+// so out loud. A threshold of 0 means neither rule applies and no compaction
+// can happen.
+func autoCompactThreshold(cfg tauconfig.AutoCompactConfig, state chat.ChatSessionState, contextWindow int) (threshold int, trigger string, ignoredReserve int) {
+	if contextWindow <= 0 {
+		return 0, "", 0
+	}
+	threshold = int(float64(contextWindow) * cfg.ThresholdRatio)
+	trigger = triggerRatio
+
+	reserve, reserveOK := cfg.EffectiveReserve(state.Provider.Name, state.Model.ID)
+	if !reserveOK {
+		return threshold, trigger, 0
+	}
+	reserveThreshold := contextWindow - reserve
+	if reserveThreshold <= 0 {
+		return threshold, trigger, reserve
+	}
+	if threshold <= 0 || reserveThreshold <= threshold {
+		return reserveThreshold, triggerReserve, 0
+	}
+	return threshold, trigger, 0
+}
+
 func normalizeAutoCompactConfig(cfg tauconfig.AutoCompactConfig) tauconfig.AutoCompactConfig {
 	if cfg.ThresholdRatio <= 0 || cfg.ThresholdRatio >= 1 {
 		cfg.ThresholdRatio = defaultAutoCompactThresholdRatio
@@ -42,10 +83,8 @@ func (c *Coordinator) maybeAutoCompact(ctx context.Context, state chat.ChatSessi
 		return state, false, nil
 	}
 	staticTokens := estimateStaticTokens(state)
-	estimatedTokens := staticTokens + estimateMessagesTokens(state.Messages)
-	thresholdTokens := int(float64(contextWindow) * cfg.ThresholdRatio)
-	targetTokens := int(float64(contextWindow) * cfg.TargetRatio)
-	if thresholdTokens <= 0 || estimatedTokens < thresholdTokens {
+	estimatedTokens, thresholdTokens, trigger, over := c.autoCompactOverBudget(cfg, state, contextWindow, staticTokens)
+	if !over {
 		return state, false, nil
 	}
 
@@ -57,10 +96,14 @@ func (c *Coordinator) maybeAutoCompact(ctx context.Context, state chat.ChatSessi
 	// handful of messages that were never the actual problem, which would
 	// otherwise re-trigger on every subsequent turn and erase real
 	// conversation history for no benefit.
-	if targetTokens > 0 && staticTokens >= targetTokens {
+	if targetTokens := int(float64(contextWindow) * cfg.TargetRatio); targetTokens > 0 && staticTokens >= targetTokens {
 		c.warnAutoCompactFutile(state, staticTokens, contextWindow)
 		return state, false, nil
 	}
+
+	// The config check can only see models it knows a window for; this is the
+	// runtime half, where the session's real window is known.
+	c.logAutoCompact(state, cfg, trigger, estimatedTokens, thresholdTokens, contextWindow)
 
 	compacted, err := c.compactState(ctx, state, bearerToken, cfg)
 	if err != nil {
@@ -108,9 +151,41 @@ func (c *Coordinator) maybeAutoCompact(ctx context.Context, state chat.ChatSessi
 			"estimated_tokens":  fmt.Sprintf("%d", estimatedTokens),
 			"context_window":    fmt.Sprintf("%d", contextWindow),
 			"threshold_percent": fmt.Sprintf("%.0f", cfg.ThresholdRatio*100),
+			// trigger says which budget actually fired (reserve or ratio) -
+			// threshold_percent alone can't, since a reserve trigger isn't a
+			// percentage of the window at all.
+			"trigger":          trigger,
+			"threshold_tokens": fmt.Sprintf("%d", thresholdTokens),
 		},
 	})
 	return snapshot, true, nil
+}
+
+// logAutoCompact records which trigger started compaction and the numbers
+// behind it, so an operator can tell a reserve-driven compaction from a
+// ratio-driven one without decoding the session state afterwards.
+func (c *Coordinator) logAutoCompact(state chat.ChatSessionState, cfg tauconfig.AutoCompactConfig, trigger string, estimatedTokens, thresholdTokens, contextWindow int) {
+	c.loggerWith(state.SessionID).Info(
+		"auto-compacting history",
+		"trigger", trigger,
+		"estimated_tokens", estimatedTokens,
+		"threshold_tokens", thresholdTokens,
+		"context_window", contextWindow,
+		"threshold_ratio", cfg.ThresholdRatio,
+	)
+}
+
+// autoCompactOverBudget reports whether the estimated request has passed the
+// compaction threshold, and which trigger put it there. It is also where a
+// configured reserve that leaves no room is reported, since that is the point
+// at which the reserve would otherwise have fired on every turn.
+func (c *Coordinator) autoCompactOverBudget(cfg tauconfig.AutoCompactConfig, state chat.ChatSessionState, contextWindow, staticTokens int) (estimated, threshold int, trigger string, over bool) {
+	estimated = staticTokens + estimateMessagesTokens(state.Messages)
+	threshold, trigger, ignoredReserve := autoCompactThreshold(cfg, state, contextWindow)
+	if ignoredReserve > 0 {
+		c.warnAutoCompactReserveTooLarge(state, ignoredReserve, contextWindow)
+	}
+	return estimated, threshold, trigger, threshold > 0 && estimated >= threshold
 }
 
 func (c *Coordinator) compactState(ctx context.Context, state chat.ChatSessionState, bearerToken string, cfg tauconfig.AutoCompactConfig) (chat.ChatSessionState, error) {
@@ -287,6 +362,31 @@ func charsToTokens(chars int) int {
 		return 0
 	}
 	return tokens
+}
+
+// warnAutoCompactReserveTooLarge notifies the user (once per session) that
+// the configured reserve leaves no room in this model's context window, so the
+// reserve trigger is ignored and the ratio decides. A reserve at or above the
+// window would otherwise mean compacting on every single turn.
+func (c *Coordinator) warnAutoCompactReserveTooLarge(state chat.ChatSessionState, reserve, contextWindow int) {
+	c.mu.Lock()
+	session, ok := c.sessions[state.SessionID]
+	if !ok || session.autoCompactReserveWarned {
+		c.mu.Unlock()
+		return
+	}
+	session.autoCompactReserveWarned = true
+	c.mu.Unlock()
+
+	c.emit(chat.ChatNotificationEvent{
+		Message: fmt.Sprintf(
+			"auto-compact reserve ignored: a %d-token reserve leaves no room in this model's %d-token context window. The threshold_ratio trigger is being used instead; lower auto_compact.reserve_tokens or use auto_compact.model_overrides for this model.",
+			reserve,
+			contextWindow,
+		),
+		Level:      chat.ChatNotificationWarn,
+		OccurredAt: time.Now().UTC(),
+	})
 }
 
 // warnAutoCompactFutile notifies the user (once per session) that the

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -69,6 +70,10 @@ type UpdatesConfig struct {
 	Mode string `yaml:"mode"`
 }
 
+// DefaultAutoCompactReserveTokens is the reply headroom the reserve trigger
+// leaves when the config doesn't set one. 16384 matches the reserve pi uses.
+const DefaultAutoCompactReserveTokens = 16384
+
 // AutoCompactConfig controls automatic conversation-history compaction before
 // an LLM request when the active session approaches the model context window.
 type AutoCompactConfig struct {
@@ -77,7 +82,52 @@ type AutoCompactConfig struct {
 	TargetRatio    float64 `yaml:"target_ratio,omitempty"`
 	Model          string  `yaml:"model,omitempty"`
 
-	enabledSet bool
+	// ReserveTokens is the absolute alternative to ThresholdRatio: compact
+	// once the estimated request size passes the model's context window minus
+	// this reserve. A ratio can't express "leave room for the largest reply
+	// this model will produce", a reserve can. Unset means
+	// DefaultAutoCompactReserveTokens; an explicit 0 disables the reserve
+	// trigger and leaves the ratio in charge.
+	ReserveTokens int `yaml:"reserve_tokens,omitempty" json:"reserve_tokens,omitempty"`
+	// ModelOverrides is a per-model reserve keyed by "provider/model", so a
+	// large-window model can keep a large reserve without shrinking the
+	// trigger for smaller ones.
+	ModelOverrides map[string]int `yaml:"model_overrides,omitempty" json:"model_overrides,omitempty"`
+
+	enabledSet       bool
+	reserveTokensSet bool
+}
+
+// WithReserveTokens returns a copy of the config with the reserve set
+// explicitly, which is how a caller expresses "0 means the ratio only"
+// outside YAML decoding (an unset reserve means
+// DefaultAutoCompactReserveTokens).
+func (c AutoCompactConfig) WithReserveTokens(tokens int) AutoCompactConfig {
+	c.ReserveTokens = tokens
+	c.reserveTokensSet = true
+	return c
+}
+
+// EffectiveReserve returns the reply headroom to leave for provider/model and
+// whether the reserve trigger applies at all. A per-model override wins over
+// the global reserve; an override or global reserve of 0 disables the
+// trigger, leaving the ratio in charge (unchanged behaviour).
+func (c AutoCompactConfig) EffectiveReserve(provider, model string) (tokens int, ok bool) {
+	if key := strings.TrimSpace(provider) + "/" + strings.TrimSpace(model); key != "/" {
+		if override, found := c.ModelOverrides[key]; found {
+			if override <= 0 {
+				return 0, false
+			}
+			return override, true
+		}
+	}
+	if !c.reserveTokensSet {
+		return DefaultAutoCompactReserveTokens, true
+	}
+	if c.ReserveTokens <= 0 {
+		return 0, false
+	}
+	return c.ReserveTokens, true
 }
 
 // ModeConfig maps a tier name to a concrete provider/model pair.
@@ -222,6 +272,13 @@ func (c *AutoCompactConfig) UnmarshalYAML(value *yaml.Node) error {
 		TargetRatio         float64 `yaml:"target_ratio"`
 		TargetRatioCamel    float64 `yaml:"targetRatio"`
 		Model               string  `yaml:"model"`
+		// Pointers so an explicit `reserve_tokens: 0` (disable the reserve
+		// trigger) is distinguishable from the key being absent (use the
+		// default reserve).
+		ReserveTokens       *int           `yaml:"reserve_tokens"`
+		ReserveTokensCamel  *int           `yaml:"reserveTokens"`
+		ModelOverrides      map[string]int `yaml:"model_overrides"`
+		ModelOverridesCamel map[string]int `yaml:"modelOverrides"`
 	}
 	var raw rawAutoCompactConfig
 	if err := value.Decode(&raw); err != nil {
@@ -234,6 +291,18 @@ func (c *AutoCompactConfig) UnmarshalYAML(value *yaml.Node) error {
 	c.ThresholdRatio = firstNonZeroFloat(raw.ThresholdRatio, raw.ThresholdRatioCamel)
 	c.TargetRatio = firstNonZeroFloat(raw.TargetRatio, raw.TargetRatioCamel)
 	c.Model = strings.TrimSpace(raw.Model)
+	if raw.ReserveTokens != nil {
+		c.ReserveTokens = *raw.ReserveTokens
+		c.reserveTokensSet = true
+	} else if raw.ReserveTokensCamel != nil {
+		c.ReserveTokens = *raw.ReserveTokensCamel
+		c.reserveTokensSet = true
+	}
+	if len(raw.ModelOverrides) > 0 {
+		c.ModelOverrides = raw.ModelOverrides
+	} else if len(raw.ModelOverridesCamel) > 0 {
+		c.ModelOverrides = raw.ModelOverridesCamel
+	}
 	return nil
 }
 
@@ -1231,6 +1300,16 @@ func mergeAutoCompactConfigs(globalCfg, localCfg AutoCompactConfig) AutoCompactC
 	if strings.TrimSpace(localCfg.Model) != "" {
 		merged.Model = localCfg.Model
 	}
+	if localCfg.reserveTokensSet {
+		merged.ReserveTokens = localCfg.ReserveTokens
+		merged.reserveTokensSet = true
+	}
+	if len(localCfg.ModelOverrides) > 0 {
+		if merged.ModelOverrides == nil {
+			merged.ModelOverrides = make(map[string]int, len(localCfg.ModelOverrides))
+		}
+		maps.Copy(merged.ModelOverrides, localCfg.ModelOverrides)
+	}
 	return merged
 }
 
@@ -1465,7 +1544,58 @@ func ValidateAll(cfg Config) []error {
 	errs = append(errs, validateModelModesAll(cfg.ModelModes)...)
 	errs = append(errs, validateAgentsAll(cfg.Agents)...)
 	errs = append(errs, validateUpdatesModeAll(cfg.Updates.Mode)...)
+	errs = append(errs, validateAutoCompactAll(cfg.AutoCompact)...)
 	return errs
+}
+
+// validateAutoCompactAll rejects auto-compaction settings that can never do
+// anything useful: a negative reserve, and per-model override keys that don't
+// name a model. The "reserve leaves no room" case is a warning, not an error
+// (see autoCompactWarnings), because the window it depends on may only be
+// known at runtime.
+func validateAutoCompactAll(cfg AutoCompactConfig) []error {
+	var errs []error
+	if cfg.ReserveTokens < 0 {
+		errs = append(errs, fmt.Errorf("auto_compact.reserve_tokens: %d is negative", cfg.ReserveTokens))
+	}
+	for _, key := range sortedKeys(cfg.ModelOverrides) {
+		provider, model, ok := strings.Cut(strings.TrimSpace(key), "/")
+		if !ok || strings.TrimSpace(provider) == "" || strings.TrimSpace(model) == "" {
+			errs = append(errs, fmt.Errorf("auto_compact.model_overrides: key %q must be provider/model", key))
+			continue
+		}
+		if reserve := cfg.ModelOverrides[key]; reserve < 0 {
+			errs = append(errs, fmt.Errorf("auto_compact.model_overrides[%q]: %d is negative", key, reserve))
+		}
+	}
+	return errs
+}
+
+// autoCompactWarnings reports reserves that would compact on every turn for a
+// model the config declares a context window for. A reserve at or above the
+// window leaves no room at all, so the reserve trigger is ignored at runtime
+// and the ratio takes over - silently, unless it shows up here.
+func autoCompactWarnings(cfg Config) []ConfigIssue {
+	var issues []ConfigIssue
+	for _, provider := range cfg.Providers {
+		for _, model := range provider.Models {
+			if model.ContextWindow <= 0 {
+				continue
+			}
+			reserve, ok := cfg.AutoCompact.EffectiveReserve(provider.Name, model.ID)
+			if !ok || reserve < model.ContextWindow {
+				continue
+			}
+			issues = append(issues, ConfigIssue{
+				Severity: IssueSeverityWarning,
+				Message: fmt.Sprintf(
+					"auto_compact.reserve_tokens %d leaves no room in %s/%s's %d-token context window, so the reserve trigger is ignored and the ratio is used instead",
+					reserve, provider.Name, model.ID, model.ContextWindow,
+				),
+			})
+		}
+	}
+	return issues
 }
 
 // CheckAll returns every config problem - all ValidateAll errors plus
@@ -1511,6 +1641,7 @@ func configWarnings(cfg Config) []ConfigIssue {
 	}
 
 	issues = append(issues, codemodeWarnings(cfg.Codemode)...)
+	issues = append(issues, autoCompactWarnings(cfg)...)
 
 	// Plugin config blocks are free-form YAML, so only well-known path-like
 	// keys are checked, and only when they hold a string. Paths resolve
