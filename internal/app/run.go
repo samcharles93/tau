@@ -407,7 +407,9 @@ func startSessionOnReady(coordinator *agent.Coordinator, eventPub *eventbus.Publ
 func makeSessionOnReady(ctx context.Context, opts ChatOptions, sessionManager *sessions.Manager, allModels []aisdkruntime.ModelInfo, systemPrompt string, promptParts map[string]int, coordinator *agent.Coordinator, eventPub *eventbus.Publisher[tauchat.ChatEvent], sessionID string, model tauchat.ChatModelRef) (sessionStartPlan, error) {
 	plan := sessionStartPlan{sessionID: sessionID, model: model}
 	if opts.ResumeSessionID == "" || sessionManager == nil {
-		config := buildSessionConfig(opts, model, systemPrompt, promptParts)
+		sessionOpts := opts
+		sessionOpts.ReasoningEffort = resolveStartupReasoningEffort(opts, model)
+		config := buildSessionConfig(sessionOpts, model, systemPrompt, promptParts)
 		plan.onReady = startSessionOnReady(coordinator, eventPub, sessionID, config, false)
 		return plan, nil
 	}
@@ -437,7 +439,9 @@ func makeSessionOnReady(ctx context.Context, opts ChatOptions, sessionManager *s
 		}
 		plan.model = loadedModel
 	}
-	config := buildSessionConfig(opts, plan.model, systemPrompt, promptParts)
+	sessionOpts := opts
+	sessionOpts.ReasoningEffort = resolveStartupReasoningEffort(opts, plan.model)
+	config := buildSessionConfig(sessionOpts, plan.model, systemPrompt, promptParts)
 	config.SystemPrompt = loaded.SystemPrompt
 	// The resumed prompt comes from storage; its component breakdown is unknown.
 	config.PromptParts = nil
@@ -565,6 +569,34 @@ func finishChatRun(ctx context.Context, coordinator *agent.Coordinator, opts Cha
 	return tuiErr
 }
 
+// resolveStartupReasoningEffort selects the startup reasoning effort when
+// launching a session: an explicit CLI --reasoning-effort wins; otherwise,
+// config default_reasoning_effort applies when it is a concrete level
+// supported by the selected model. Returning "" lets buildSessionConfig fall
+// back to the model's own default.
+func resolveStartupReasoningEffort(opts ChatOptions, model tauchat.ChatModelRef) string {
+	if cli := strings.TrimSpace(opts.ReasoningEffort); cli != "" {
+		return cli
+	}
+	pref := strings.ToLower(strings.TrimSpace(opts.Config.DefaultReasoningEffort))
+	if pref == "" || pref == tauconfig.ReasoningEffortAuto {
+		return ""
+	}
+	if modelSupportsReasoningEffort(model, pref) {
+		return pref
+	}
+	return ""
+}
+
+func modelSupportsReasoningEffort(model tauchat.ChatModelRef, effort string) bool {
+	for _, supported := range model.Config.ReasoningEfforts {
+		if strings.EqualFold(strings.TrimSpace(supported), effort) {
+			return true
+		}
+	}
+	return false
+}
+
 // buildTUIConfig assembles the TUI configuration for an interactive run.
 func buildTUIConfig(opts ChatOptions, cwd string, coordinator *agent.Coordinator, sessionID string, model tauchat.ChatModelRef, available []tauchat.ChatModelRef, initialCommands []tauchat.CommandRef, bus *eventbus.Bus, refresher tui.ModelRefresher, restartWanted *atomic.Bool, onReady func()) tui.TUIConfig {
 	updatesMode := newUpdatesModeState(opts.Config.Updates.Mode)
@@ -587,7 +619,9 @@ func buildTUIConfig(opts ChatOptions, cwd string, coordinator *agent.Coordinator
 		Settings:                  settingsCtrl,
 		ShowReasoning:             opts.Config.UI.ReasoningMode() != tauconfig.ReasoningOff,
 		ReasoningMode:             opts.Config.UI.ReasoningMode(),
-		ReasoningEffort:           opts.ReasoningEffort,
+		ReasoningEffort:           resolveStartupReasoningEffort(opts, model),
+		DefaultReasoningEffort:    strings.ToLower(strings.TrimSpace(opts.Config.DefaultReasoningEffort)),
+		MessageMode:               opts.Config.UI.EffectiveMessageMode(),
 		Debug:                     isDevel(opts.Version, opts.Config),
 		OnReady:                   onReady,
 		MetricsConfig:             opts.Config.Metrics,

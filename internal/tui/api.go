@@ -36,10 +36,17 @@ type TUIConfig struct {
 	// Nil disables the settings controller in the TUI.
 	Settings      tauchat.SettingsController
 	ShowReasoning bool
-	// ReasoningMode is tui2\'s reasoning display mode: "peek", "full" or "off".
+	// ReasoningMode is tui2's reasoning display mode: "peek", "full" or "off".
 	ReasoningMode   string
 	ReasoningEffort string
-	Debug           bool
+	// DefaultReasoningEffort is the configured default thinking effort
+	// ("", "auto", "low", "medium", or "high") used when switching models.
+	DefaultReasoningEffort string
+	// MessageMode controls what Enter does while a turn is running:
+	// "queue" (send after the current turn finishes) or "steer" (inject
+	// mid-turn before the next tool or model step).
+	MessageMode string
+	Debug       bool
 	// OnReady is called after the TUI subscribes to bus events but before it
 	// blocks on the render loop. Used to defer plugin loading so the TUI
 	// receives the initial ExtensionCommandsChangedEvent on the bus.

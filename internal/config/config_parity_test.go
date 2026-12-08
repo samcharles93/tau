@@ -30,6 +30,7 @@ func TestConfigStructParityRoundTrip(t *testing.T) {
 	err := yaml.Unmarshal([]byte(`
 default_provider: test-provider
 default_model: test-model
+default_reasoning_effort: high
 providers:
   - name: acme
     base_url: https://acme.example
@@ -37,6 +38,7 @@ providers:
       type: none
 ui:
   reasoning: full
+  message_mode: steer
   show_reasoning: true
   tool_calls_default_collapsed: true
 debug: true
@@ -100,8 +102,10 @@ updates:
 	// Each of these must be set explicitly in the YAML literal above.
 	checkStr(t, "default_provider", cfg.DefaultProvider, "test-provider")
 	checkStr(t, "default_model", cfg.DefaultModel, "test-model")
+	checkStr(t, "default_reasoning_effort", cfg.DefaultReasoningEffort, "high")
 	checkBool(t, "debug", cfg.Debug, true)
 	checkStr(t, "ui.reasoning", cfg.UI.Reasoning, "full")
+	checkStr(t, "ui.message_mode", cfg.UI.MessageMode, "steer")
 	checkTrue(t, "ui.show_reasoning", cfg.UI.ShowReasoning)
 	checkTrue(t, "ui.tool_calls_default_collapsed", cfg.UI.ToolCallsDefaultCollapsed)
 	checkStr(t, "registry.url", cfg.Registry.URL, "https://registry.example")
@@ -382,6 +386,7 @@ func TestUIConfigParityRoundTrip(t *testing.T) {
 	var ui UIConfig
 	err := yaml.Unmarshal([]byte(`
 reasoning: full
+message_mode: steer
 show_reasoning: true
 tool_calls_default_collapsed: true
 `), &ui)
@@ -389,6 +394,7 @@ tool_calls_default_collapsed: true
 		t.Fatalf("Unmarshal() error = %v", err)
 	}
 	checkStr(t, "reasoning", ui.Reasoning, "full")
+	checkStr(t, "message_mode", ui.MessageMode, "steer")
 	checkTrue(t, "show_reasoning", ui.ShowReasoning)
 	checkTrue(t, "tool_calls_default_collapsed", ui.ToolCallsDefaultCollapsed)
 	assertAllExportedYAMLFieldsNonZero(t, ui)

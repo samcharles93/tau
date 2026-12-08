@@ -14,7 +14,9 @@ import (
 // Allowlisted setting keys supported by interactive settings persistence.
 const (
 	SettingUIReasoning                 = "ui.reasoning"
+	SettingUIMessageMode               = "ui.message_mode"
 	SettingUIToolCallsDefaultCollapsed = "ui.tool_calls_default_collapsed"
+	SettingDefaultReasoningEffort      = "default_reasoning_effort"
 	SettingAutoCompactEnabled          = "auto_compact.enabled"
 	SettingCodemodeEnabled             = "codemode.enabled"
 	SettingCodemodeMode                = "codemode.mode"
@@ -40,9 +42,17 @@ var allowedSettings = map[string]settingSpec{
 		options:                 []string{ReasoningPeek, ReasoningFull, ReasoningOff},
 		syncLegacyShowReasoning: true,
 	},
+	SettingUIMessageMode: {
+		path:    []string{"ui", "message_mode"},
+		options: []string{MessageModeQueue, MessageModeSteer},
+	},
 	SettingUIToolCallsDefaultCollapsed: {
 		path:   []string{"ui", "tool_calls_default_collapsed"},
 		isBool: true,
+	},
+	SettingDefaultReasoningEffort: {
+		path:    []string{"default_reasoning_effort"},
+		options: []string{ReasoningEffortAuto, ReasoningEffortLow, ReasoningEffortMedium, ReasoningEffortHigh},
 	},
 	SettingAutoCompactEnabled: {
 		path:   []string{"auto_compact", "enabled"},
@@ -137,6 +147,12 @@ func detectLocalSettingOverrides(globalCfg, localCfg Config, localFound bool) ma
 	}
 	if localCfg.UI.toolCallsDefaultCollapsedSet {
 		overrides[SettingUIToolCallsDefaultCollapsed] = true
+	}
+	if strings.TrimSpace(localCfg.UI.MessageMode) != "" {
+		overrides[SettingUIMessageMode] = true
+	}
+	if strings.TrimSpace(localCfg.DefaultReasoningEffort) != "" {
+		overrides[SettingDefaultReasoningEffort] = true
 	}
 	if localCfg.AutoCompact.enabledSet {
 		overrides[SettingAutoCompactEnabled] = true

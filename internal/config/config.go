@@ -19,11 +19,15 @@ const localConfigName = ".tau.yaml"
 
 // Config holds Tau user preferences loaded from global and project config files.
 type Config struct {
-	DefaultProvider string           `yaml:"default_provider"`
-	DefaultModel    string           `yaml:"default_model"`
-	Providers       []ProviderConfig `yaml:"providers"`
-	UI              UIConfig         `yaml:"ui"`
-	Debug           bool             `yaml:"debug"`
+	DefaultProvider string `yaml:"default_provider"`
+	DefaultModel    string `yaml:"default_model"`
+	// DefaultReasoningEffort sets the default thinking effort for models that
+	// support reasoning ("auto", "low", "medium", or "high"). Empty falls back
+	// to the model's default.
+	DefaultReasoningEffort string           `yaml:"default_reasoning_effort,omitempty" json:"default_reasoning_effort,omitempty"`
+	Providers              []ProviderConfig `yaml:"providers"`
+	UI                     UIConfig         `yaml:"ui"`
+	Debug                  bool             `yaml:"debug"`
 	// Registry configures the plugin registry connection.
 	Registry RegistryConfig `yaml:"registry"`
 	// Plugins holds per-plugin config blocks (`plugins.<name>:`), passed through
@@ -320,21 +324,22 @@ type RegistryConfig struct {
 // with no separate checklist to keep in sync.
 func (c *Config) UnmarshalYAML(value *yaml.Node) error {
 	type rawConfig struct {
-		DefaultProvider string                    `yaml:"default_provider"`
-		DefaultModel    string                    `yaml:"default_model"`
-		Providers       yaml.Node                 `yaml:"providers"`
-		ModelModes      map[string]ModeConfig     `yaml:"model_modes"`
-		Agents          AgentsConfig              `yaml:"agents"`
-		UI              UIConfig                  `yaml:"ui"`
-		Debug           bool                      `yaml:"debug"`
-		Registry        RegistryConfig            `yaml:"registry"`
-		Plugins         map[string]map[string]any `yaml:"plugins"`
-		DisabledSkills  []string                  `yaml:"disabled_skills"`
-		SkillPaths      []string                  `yaml:"skill_paths"`
-		Metrics         MetricsConfig             `yaml:"metrics"`
-		AutoCompact     AutoCompactConfig         `yaml:"auto_compact"`
-		Codemode        CodemodeConfig            `yaml:"codemode"`
-		Updates         UpdatesConfig             `yaml:"updates"`
+		DefaultProvider        string                    `yaml:"default_provider"`
+		DefaultModel           string                    `yaml:"default_model"`
+		DefaultReasoningEffort string                    `yaml:"default_reasoning_effort"`
+		Providers              yaml.Node                 `yaml:"providers"`
+		ModelModes             map[string]ModeConfig     `yaml:"model_modes"`
+		Agents                 AgentsConfig              `yaml:"agents"`
+		UI                     UIConfig                  `yaml:"ui"`
+		Debug                  bool                      `yaml:"debug"`
+		Registry               RegistryConfig            `yaml:"registry"`
+		Plugins                map[string]map[string]any `yaml:"plugins"`
+		DisabledSkills         []string                  `yaml:"disabled_skills"`
+		SkillPaths             []string                  `yaml:"skill_paths"`
+		Metrics                MetricsConfig             `yaml:"metrics"`
+		AutoCompact            AutoCompactConfig         `yaml:"auto_compact"`
+		Codemode               CodemodeConfig            `yaml:"codemode"`
+		Updates                UpdatesConfig             `yaml:"updates"`
 	}
 	var raw rawConfig
 	if err := value.Decode(&raw); err != nil {
@@ -342,6 +347,7 @@ func (c *Config) UnmarshalYAML(value *yaml.Node) error {
 	}
 	c.DefaultProvider = raw.DefaultProvider
 	c.DefaultModel = raw.DefaultModel
+	c.DefaultReasoningEffort = raw.DefaultReasoningEffort
 	c.ModelModes = normalizeModelModesKeys(raw.ModelModes)
 	c.Agents = raw.Agents
 	c.UI = raw.UI
@@ -364,12 +370,24 @@ func (c *Config) UnmarshalYAML(value *yaml.Node) error {
 	return nil
 }
 
+// Default reasoning effort levels for the default_reasoning_effort config key.
+const (
+	ReasoningEffortAuto   = "auto"
+	ReasoningEffortLow    = "low"
+	ReasoningEffortMedium = "medium"
+	ReasoningEffortHigh   = "high"
+)
+
 // UIConfig controls terminal UI observability and presentation.
 type UIConfig struct {
 	// Reasoning selects how tui2 shows model reasoning: "peek" (a live
 	// tail while a turn runs, collapsed in scrollback), "full" (the whole
 	// trace inline) or "off". Empty falls back to ShowReasoning.
-	Reasoning                 string `yaml:"reasoning,omitempty" json:"reasoning,omitempty"`
+	Reasoning string `yaml:"reasoning,omitempty" json:"reasoning,omitempty"`
+	// MessageMode controls what Enter does while a turn is running: "queue"
+	// (default, send after the current turn finishes) or "steer" (inject
+	// mid-turn before the next tool or model step).
+	MessageMode               string `yaml:"message_mode,omitempty" json:"message_mode,omitempty"`
 	ShowReasoning             bool   `yaml:"show_reasoning" json:"show_reasoning"`
 	ToolCallsDefaultCollapsed bool   `yaml:"tool_calls_default_collapsed" json:"tool_calls_default_collapsed"`
 
@@ -383,6 +401,23 @@ const (
 	ReasoningFull = "full"
 	ReasoningOff  = "off"
 )
+
+// Mid-turn Enter modes for the ui.message_mode config key.
+const (
+	MessageModeQueue = "queue"
+	MessageModeSteer = "steer"
+)
+
+// EffectiveMessageMode resolves the effective mid-turn message mode.
+// Defaults to MessageModeQueue when unset or unrecognized.
+func (u UIConfig) EffectiveMessageMode() string {
+	switch m := strings.ToLower(strings.TrimSpace(u.MessageMode)); m {
+	case MessageModeQueue, MessageModeSteer:
+		return m
+	default:
+		return MessageModeQueue
+	}
+}
 
 // ReasoningMode resolves the effective reasoning display mode. An explicit
 // Reasoning value wins; otherwise an explicit show_reasoning: false means
@@ -401,6 +436,7 @@ func (c UIConfig) ReasoningMode() string {
 func (c *UIConfig) UnmarshalYAML(value *yaml.Node) error {
 	type rawUIConfig struct {
 		Reasoning                 string `yaml:"reasoning"`
+		MessageMode               string `yaml:"message_mode"`
 		ShowReasoning             *bool  `yaml:"show_reasoning"`
 		ToolCallsDefaultCollapsed *bool  `yaml:"tool_calls_default_collapsed"`
 	}
@@ -409,6 +445,7 @@ func (c *UIConfig) UnmarshalYAML(value *yaml.Node) error {
 		return err
 	}
 	c.Reasoning = raw.Reasoning
+	c.MessageMode = raw.MessageMode
 	if raw.ShowReasoning != nil {
 		c.ShowReasoning = *raw.ShowReasoning
 		c.showReasoningSet = true
@@ -1376,6 +1413,9 @@ func mergeConfigs(globalCfg, localCfg Config) Config {
 	if strings.TrimSpace(localCfg.DefaultModel) != "" {
 		merged.DefaultModel = localCfg.DefaultModel
 	}
+	if strings.TrimSpace(localCfg.DefaultReasoningEffort) != "" {
+		merged.DefaultReasoningEffort = localCfg.DefaultReasoningEffort
+	}
 	merged.Debug = globalCfg.Debug || localCfg.Debug
 	merged.Metrics = mergeMetricsConfigs(merged.Metrics, localCfg.Metrics)
 	merged.AutoCompact = mergeAutoCompactConfigs(merged.AutoCompact, localCfg.AutoCompact)
@@ -1430,6 +1470,9 @@ func mergeUIConfigs(globalCfg, localCfg UIConfig) UIConfig {
 	merged := globalCfg
 	if localCfg.Reasoning != "" {
 		merged.Reasoning = localCfg.Reasoning
+	}
+	if strings.TrimSpace(localCfg.MessageMode) != "" {
+		merged.MessageMode = localCfg.MessageMode
 	}
 	if localCfg.showReasoningSet {
 		merged.ShowReasoning = localCfg.ShowReasoning
@@ -1560,7 +1603,27 @@ func ValidateAll(cfg Config) []error {
 	errs = append(errs, validateAgentsAll(cfg.Agents)...)
 	errs = append(errs, validateUpdatesModeAll(cfg.Updates.Mode)...)
 	errs = append(errs, validateAutoCompactAll(cfg.AutoCompact)...)
+	errs = append(errs, validateDefaultReasoningEffortAll(cfg.DefaultReasoningEffort)...)
+	errs = append(errs, validateUIConfigAll(cfg.UI)...)
 	return errs
+}
+
+func validateDefaultReasoningEffortAll(effort string) []error {
+	switch strings.ToLower(strings.TrimSpace(effort)) {
+	case "", ReasoningEffortAuto, ReasoningEffortLow, ReasoningEffortMedium, ReasoningEffortHigh:
+		return nil
+	default:
+		return []error{fmt.Errorf("default_reasoning_effort: unsupported effort %q (valid: auto, low, medium, high)", effort)}
+	}
+}
+
+func validateUIConfigAll(ui UIConfig) []error {
+	switch strings.ToLower(strings.TrimSpace(ui.MessageMode)) {
+	case "", MessageModeQueue, MessageModeSteer:
+		return nil
+	default:
+		return []error{fmt.Errorf("ui.message_mode: unsupported mode %q (valid: queue, steer)", ui.MessageMode)}
+	}
 }
 
 // validateAutoCompactAll rejects auto-compaction settings that can never do

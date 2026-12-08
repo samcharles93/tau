@@ -122,7 +122,7 @@ func (c *settingsController) loadLocked() (tauchat.SettingsSnapshot, tauconfig.C
 		return tauchat.SettingsSnapshot{}, tauconfig.Config{}, err
 	}
 
-	items := make([]tauchat.SettingItem, 0, 7)
+	items := make([]tauchat.SettingItem, 0, 9)
 	items = append(items, uiSettingItems(cfg, localOverrides)...)
 	items = append(items, c.contextSettingItems(cfg, localOverrides)...)
 	items = append(items, c.updatesSettingItems(cfg, localOverrides)...)
@@ -138,13 +138,40 @@ func uiSettingItems(cfg tauconfig.Config, localOverrides map[string]bool) []tauc
 		{
 			Key:         tauconfig.SettingUIReasoning,
 			Group:       settingsGroupUI,
-			Label:       "Reasoning display",
+			Label:       "Reasoning mode",
 			Description: "How model reasoning blocks appear in chat",
 			Kind:        tauchat.SettingKindEnum,
 			Scope:       tauchat.SettingScopeLive,
 			Options:     []string{tauconfig.ReasoningPeek, tauconfig.ReasoningFull, tauconfig.ReasoningOff},
 			StringValue: cfg.UI.ReasoningMode(),
 			Note:        localOverrideNote(localOverrides, tauconfig.SettingUIReasoning),
+		},
+		{
+			Key:         tauconfig.SettingDefaultReasoningEffort,
+			Group:       settingsGroupUI,
+			Label:       "Default effort",
+			Description: "Default thinking effort for models that support reasoning",
+			Kind:        tauchat.SettingKindEnum,
+			Scope:       tauchat.SettingScopeLive,
+			Options: []string{
+				tauconfig.ReasoningEffortAuto,
+				tauconfig.ReasoningEffortLow,
+				tauconfig.ReasoningEffortMedium,
+				tauconfig.ReasoningEffortHigh,
+			},
+			StringValue: effectiveDefaultReasoningEffort(cfg.DefaultReasoningEffort),
+			Note:        localOverrideNote(localOverrides, tauconfig.SettingDefaultReasoningEffort),
+		},
+		{
+			Key:         tauconfig.SettingUIMessageMode,
+			Group:       settingsGroupUI,
+			Label:       "Message mode",
+			Description: "Enter while busy: queue for next turn, or steer before the next step",
+			Kind:        tauchat.SettingKindEnum,
+			Scope:       tauchat.SettingScopeLive,
+			Options:     []string{tauconfig.MessageModeQueue, tauconfig.MessageModeSteer},
+			StringValue: cfg.UI.EffectiveMessageMode(),
+			Note:        localOverrideNote(localOverrides, tauconfig.SettingUIMessageMode),
 		},
 		{
 			Key:         tauconfig.SettingUIToolCallsDefaultCollapsed,
@@ -250,6 +277,15 @@ func effectiveCodemodeMode(cfg tauconfig.CodemodeConfig) string {
 		return tauconfig.CodemodeModeOnly
 	}
 	return tauconfig.CodemodeModeOn
+}
+
+func effectiveDefaultReasoningEffort(effort string) string {
+	switch e := strings.ToLower(strings.TrimSpace(effort)); e {
+	case tauconfig.ReasoningEffortAuto, tauconfig.ReasoningEffortLow, tauconfig.ReasoningEffortMedium, tauconfig.ReasoningEffortHigh:
+		return e
+	default:
+		return tauconfig.ReasoningEffortAuto
+	}
 }
 
 func effectiveUpdatesMode(cfg tauconfig.UpdatesConfig) string {

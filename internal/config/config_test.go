@@ -1870,3 +1870,158 @@ auto_compact:
 		t.Errorf("local reserve should win: reserve = %d, want 1024", got)
 	}
 }
+
+func TestConfigMarshalUnmarshalRoundTripDefaultReasoningEffortAndMessageMode(t *testing.T) {
+	t.Parallel()
+
+	in := Config{
+		DefaultProvider:        "acme",
+		DefaultModel:           "acme-reason",
+		DefaultReasoningEffort: ReasoningEffortHigh,
+		UI: UIConfig{
+			Reasoning:     ReasoningFull,
+			MessageMode:   MessageModeSteer,
+			ShowReasoning: true,
+		},
+	}
+
+	raw, err := yaml.Marshal(in)
+	if err != nil {
+		t.Fatalf("Marshal() error = %v", err)
+	}
+
+	var out Config
+	if err := yaml.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("Unmarshal() error = %v", err)
+	}
+	if out.DefaultReasoningEffort != ReasoningEffortHigh {
+		t.Errorf("DefaultReasoningEffort = %q, want %q", out.DefaultReasoningEffort, ReasoningEffortHigh)
+	}
+	if out.UI.MessageMode != MessageModeSteer {
+		t.Errorf("UI.MessageMode = %q, want %q", out.UI.MessageMode, MessageModeSteer)
+	}
+	if out.UI.EffectiveMessageMode() != MessageModeSteer {
+		t.Errorf("EffectiveMessageMode() = %q, want %q", out.UI.EffectiveMessageMode(), MessageModeSteer)
+	}
+}
+
+func TestUIConfigEffectiveMessageMode(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		yaml string
+		want string
+	}{
+		{"unset defaults to queue", ``, MessageModeQueue},
+		{"explicit queue", "message_mode: queue\n", MessageModeQueue},
+		{"explicit steer", "message_mode: steer\n", MessageModeSteer},
+		{"case and space tolerant", "message_mode: ' STEER '\n", MessageModeSteer},
+		{"unknown value falls back to queue", "message_mode: interrupt\n", MessageModeQueue},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var ui UIConfig
+			if err := yaml.Unmarshal([]byte(tc.yaml), &ui); err != nil {
+				t.Fatalf("Unmarshal() error = %v", err)
+			}
+			if got := ui.EffectiveMessageMode(); got != tc.want {
+				t.Fatalf("EffectiveMessageMode() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestValidateDefaultReasoningEffortAndMessageMode(t *testing.T) {
+	t.Parallel()
+
+	for _, effort := range []string{"", ReasoningEffortAuto, ReasoningEffortLow, ReasoningEffortMedium, ReasoningEffortHigh} {
+		cfg := Config{DefaultReasoningEffort: effort}
+		if err := Validate(cfg); err != nil {
+			t.Errorf("Validate(effort=%q) unexpected error = %v", effort, err)
+		}
+	}
+	for _, mode := range []string{"", MessageModeQueue, MessageModeSteer} {
+		cfg := Config{UI: UIConfig{MessageMode: mode}}
+		if err := Validate(cfg); err != nil {
+			t.Errorf("Validate(message_mode=%q) unexpected error = %v", mode, err)
+		}
+	}
+
+	invalid := Config{
+		DefaultReasoningEffort: "turbo",
+		UI:                     UIConfig{MessageMode: "cancel"},
+	}
+	errs := ValidateAll(invalid)
+	if len(errs) != 2 {
+		t.Fatalf("ValidateAll() returned %d errors, want 2: %v", len(errs), errs)
+	}
+	if !strings.Contains(errs[0].Error(), "default_reasoning_effort") {
+		t.Errorf("errs[0] = %q, want default_reasoning_effort error", errs[0])
+	}
+	if !strings.Contains(errs[1].Error(), "ui.message_mode") {
+		t.Errorf("errs[1] = %q, want ui.message_mode error", errs[1])
+	}
+}
+
+func TestLoadConfigMergesAndSyncsDefaultReasoningEffortAndMessageMode(t *testing.T) {
+	configDir := t.TempDir()
+	projectDir := t.TempDir()
+	t.Setenv("TAU_CONFIG_DIR", configDir)
+	globalPath := filepath.Join(configDir, "config.yaml")
+
+	writeFile(t, globalPath, `default_provider: acme
+providers:
+  - name: acme
+    base_url: https://acme.example
+    auth:
+      type: none
+`)
+
+	// Sync should not stamp message_mode or default_reasoning_effort into an
+	// existing config without them, and defaults must remain clean on reload.
+	cfg, err := LoadConfigFrom(projectDir)
+	if err != nil {
+		t.Fatalf("LoadConfigFrom() error = %v", err)
+	}
+	if cfg.DefaultReasoningEffort != "" {
+		t.Errorf("DefaultReasoningEffort = %q, want empty", cfg.DefaultReasoningEffort)
+	}
+	if cfg.UI.EffectiveMessageMode() != MessageModeQueue {
+		t.Errorf("EffectiveMessageMode() = %q, want %q", cfg.UI.EffectiveMessageMode(), MessageModeQueue)
+	}
+	synced, err := os.ReadFile(globalPath)
+	if err != nil {
+		t.Fatalf("ReadFile() error = %v", err)
+	}
+	if strings.Contains(string(synced), "message_mode") || strings.Contains(string(synced), "default_reasoning_effort") {
+		t.Fatalf("syncConfigSchema unexpectedly stamped new optional keys:\n%s", synced)
+	}
+
+	// Global values survive, and local overrides win.
+	writeFile(t, globalPath, `default_provider: acme
+default_reasoning_effort: low
+ui:
+  message_mode: queue
+providers:
+  - name: acme
+    base_url: https://acme.example
+    auth:
+      type: none
+`)
+	writeFile(t, filepath.Join(projectDir, ".tau.yaml"), `default_reasoning_effort: high
+ui:
+  message_mode: steer
+`)
+	merged, err := LoadConfigFrom(projectDir)
+	if err != nil {
+		t.Fatalf("LoadConfigFrom() merged error = %v", err)
+	}
+	if merged.DefaultReasoningEffort != ReasoningEffortHigh {
+		t.Errorf("merged.DefaultReasoningEffort = %q, want %q", merged.DefaultReasoningEffort, ReasoningEffortHigh)
+	}
+	if merged.UI.EffectiveMessageMode() != MessageModeSteer {
+		t.Errorf("merged.UI.EffectiveMessageMode() = %q, want %q", merged.UI.EffectiveMessageMode(), MessageModeSteer)
+	}
+}

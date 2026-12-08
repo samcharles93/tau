@@ -290,6 +290,10 @@ func TestUpdateSettingRejectsInvalidKeysValuesAndStructureWithoutTouchingDisk(t 
 			{"bool call on enum key", func() error { return UpdateSettingBool(path, SettingUIReasoning, true) }},
 			{"enum call on bool key", func() error { return UpdateSettingEnum(path, SettingDebug, "true") }},
 			{"invalid reasoning enum", func() error { return UpdateSettingEnum(path, SettingUIReasoning, "verbose") }},
+			{"bool call on message_mode", func() error { return UpdateSettingBool(path, SettingUIMessageMode, true) }},
+			{"invalid message_mode enum", func() error { return UpdateSettingEnum(path, SettingUIMessageMode, "cancel") }},
+			{"bool call on default_reasoning_effort", func() error { return UpdateSettingBool(path, SettingDefaultReasoningEffort, true) }},
+			{"invalid default_reasoning_effort enum", func() error { return UpdateSettingEnum(path, SettingDefaultReasoningEffort, "turbo") }},
 			{"invalid codemode mode", func() error { return UpdateSettingEnum(path, SettingCodemodeMode, "off") }},
 			{"reserved auto updates mode", func() error { return UpdateSettingEnum(path, SettingUpdatesMode, "auto") }},
 		}
@@ -375,8 +379,10 @@ func TestUpdateSettingRejectsInvalidKeysValuesAndStructureWithoutTouchingDisk(t 
 func TestLoadSettingsStateMergesWithoutMutatingDisk(t *testing.T) {
 	globalDir := t.TempDir()
 	globalPath := filepath.Join(globalDir, "config.yaml")
-	globalContent := `ui:
+	globalContent := `default_reasoning_effort: low
+ui:
   reasoning: full
+  message_mode: queue
 auto_compact:
   enabled: true
 updates:
@@ -386,7 +392,9 @@ updates:
 
 	cwd := t.TempDir()
 	localPath := filepath.Join(cwd, localConfigName)
-	writeFile(t, localPath, `ui:
+	writeFile(t, localPath, `default_reasoning_effort: high
+ui:
+  message_mode: steer
   tool_calls_default_collapsed: true
 auto_compact:
   enabled: false
@@ -412,6 +420,12 @@ debug: true
 	if cfg.UI.ReasoningMode() != ReasoningFull {
 		t.Errorf("ReasoningMode = %q, want %q", cfg.UI.ReasoningMode(), ReasoningFull)
 	}
+	if cfg.UI.EffectiveMessageMode() != MessageModeSteer {
+		t.Errorf("EffectiveMessageMode = %q, want %q", cfg.UI.EffectiveMessageMode(), MessageModeSteer)
+	}
+	if cfg.DefaultReasoningEffort != ReasoningEffortHigh {
+		t.Errorf("DefaultReasoningEffort = %q, want %q", cfg.DefaultReasoningEffort, ReasoningEffortHigh)
+	}
 	if !cfg.UI.ToolCallsDefaultCollapsed {
 		t.Error("expected ToolCallsDefaultCollapsed = true from local override")
 	}
@@ -429,6 +443,8 @@ debug: true
 		t.Error("did not expect ui.reasoning to be marked as local override")
 	}
 	for _, key := range []string{
+		SettingUIMessageMode,
+		SettingDefaultReasoningEffort,
 		SettingUIToolCallsDefaultCollapsed,
 		SettingAutoCompactEnabled,
 		SettingUpdatesMode,
@@ -437,5 +453,55 @@ debug: true
 		if !overrides[key] {
 			t.Errorf("expected %s to be marked as local override", key)
 		}
+	}
+}
+
+func TestUpdateSettingMessageModeAndDefaultReasoningEffortPreserveComments(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	original := `# header comment
+default_provider: acme
+default_reasoning_effort: auto # preferred effort
+
+ui:
+  reasoning: peek # reasoning display
+  message_mode: queue # mid-turn behavior
+`
+	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	if err := UpdateSettingEnum(path, SettingUIMessageMode, MessageModeSteer); err != nil {
+		t.Fatalf("UpdateSettingEnum(ui.message_mode) error = %v", err)
+	}
+	if err := UpdateSettingEnum(path, SettingDefaultReasoningEffort, ReasoningEffortHigh); err != nil {
+		t.Fatalf("UpdateSettingEnum(default_reasoning_effort) error = %v", err)
+	}
+
+	out, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile() error = %v", err)
+	}
+	got := string(out)
+	for _, want := range []string{
+		"# header comment",
+		"# preferred effort",
+		"# reasoning display",
+		"# mid-turn behavior",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("expected comment %q to survive in:\n%s", want, got)
+		}
+	}
+
+	var cfg Config
+	if err := yaml.Unmarshal(out, &cfg); err != nil {
+		t.Fatalf("Unmarshal() error = %v", err)
+	}
+	if cfg.UI.MessageMode != MessageModeSteer {
+		t.Errorf("ui.message_mode = %q, want %q", cfg.UI.MessageMode, MessageModeSteer)
+	}
+	if cfg.DefaultReasoningEffort != ReasoningEffortHigh {
+		t.Errorf("default_reasoning_effort = %q, want %q", cfg.DefaultReasoningEffort, ReasoningEffortHigh)
 	}
 }
