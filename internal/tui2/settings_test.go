@@ -509,3 +509,178 @@ func TestSettingsDescriptionsWrapWithoutTruncation(t *testing.T) {
 		})
 	}
 }
+
+func TestSettingsLiveApplyMessageModeAndDefaultEffort(t *testing.T) {
+	rt := &fakeRuntime{}
+	m := newTestModel(rt, nil)
+	m.sessionID = "sess-live"
+	m.modelName = "reasoner"
+	m.provider = "openai"
+	reasoner := tauchat.ChatModelRef{ID: "reasoner", Provider: "openai"}
+	reasoner.Config.ReasoningEfforts = []string{"low", "medium", "high"}
+	m.availableModels = []tauchat.ChatModelRef{
+		reasoner,
+		{ID: "plain", Provider: "openai"},
+	}
+
+	ctrl := &fakeSettingsController{
+		snapshot: tauchat.SettingsSnapshot{
+			ConfigPath: "/tmp/tau-test/config.yaml",
+			Items: []tauchat.SettingItem{
+				{
+					Key:         "ui.message_mode",
+					Group:       "UI",
+					Label:       "Message mode",
+					Kind:        tauchat.SettingKindEnum,
+					Scope:       tauchat.SettingScopeLive,
+					StringValue: "queue",
+					Options:     []string{"queue", "steer"},
+				},
+				{
+					Key:         "default_reasoning_effort",
+					Group:       "UI",
+					Label:       "Default effort",
+					Kind:        tauchat.SettingKindEnum,
+					Scope:       tauchat.SettingScopeLive,
+					StringValue: "auto",
+					Options:     []string{"auto", "low", "medium", "high"},
+				},
+			},
+		},
+	}
+	m.settings = ctrl
+	m.Update(m.cmdSettings("")())
+
+	applySaved := func(cmd tea.Cmd) {
+		t.Helper()
+		if cmd == nil {
+			t.Fatal("expected save cmd")
+		}
+		saved, ok := cmd().(settingsSavedMsg)
+		if !ok {
+			t.Fatalf("expected settingsSavedMsg")
+		}
+		drainCmd(m.handleSettingsSavedMsg(saved))
+	}
+
+	// Toggle ui.message_mode: queue -> steer.
+	applySaved(m.dispatchKey(key(tea.KeyEnter, 0)))
+	if m.effectiveMessageMode() != messageModeSteer {
+		t.Fatalf("messageMode = %q, want steer", m.effectiveMessageMode())
+	}
+
+	// Move to default_reasoning_effort and cycle: auto -> low (supported).
+	m.dispatchKey(key(tea.KeyDown, 0))
+	applySaved(m.dispatchKey(key(tea.KeyEnter, 0)))
+	if m.defaultReasoningEffort != "low" || m.reasoningEffort != "low" {
+		t.Fatalf("efforts = (default=%q, active=%q), want (low, low)", m.defaultReasoningEffort, m.reasoningEffort)
+	}
+	if len(rt.sent) != 1 {
+		t.Fatalf("sent = %d commands, want 1 UpdateChatSessionCommand", len(rt.sent))
+	}
+	upd, ok := rt.sent[0].(tauchat.UpdateChatSessionCommand)
+	if !ok || upd.Patch.ReasoningEffort == nil || *upd.Patch.ReasoningEffort != "low" {
+		t.Fatalf("sent[0] = %#v, want UpdateChatSessionCommand{ReasoningEffort: low}", rt.sent[0])
+	}
+
+	// Switch to a model without reasoning effort support: saving "medium" updates
+	// preference without pushing an unsupported effort to the active model.
+	rt.sent = nil
+	m.modelName = "plain"
+	applySaved(m.dispatchKey(key(tea.KeyEnter, 0)))
+	if m.defaultReasoningEffort != "medium" {
+		t.Fatalf("defaultReasoningEffort = %q, want medium", m.defaultReasoningEffort)
+	}
+	if len(rt.sent) != 0 {
+		t.Fatalf("sent = %d commands for unsupported effort, want 0", len(rt.sent))
+	}
+}
+
+func TestMessageModeSteerVsQueueMidTurn(t *testing.T) {
+	t.Run("steer mode composer cue and Enter vs Ctrl+S", func(t *testing.T) {
+		rt := &fakeRuntime{}
+		m := newTestModel(rt, nil)
+		m.messageMode = messageModeSteer
+		m.agentState = agentStreaming
+
+		// Plain prompt while busy shows steer badge and prompt cue.
+		m.input = "focus on tests"
+		if got := m.inputModeTitle(); got != "steer" {
+			t.Fatalf("inputModeTitle = %q, want steer", got)
+		}
+		if prefix, strip := m.inputPromptSpec(); !strings.Contains(stripANSI(prefix), "(steer) > ") || strip != 0 {
+			t.Fatalf("inputPromptSpec = (%q, %d), want (steer) > , 0", stripANSI(prefix), strip)
+		}
+
+		// Slash and shell inputs keep their own chrome even in steer mode.
+		m.input = "/help"
+		if got := m.inputModeTitle(); got != "command" {
+			t.Fatalf("slash inputModeTitle = %q, want command", got)
+		}
+		m.input = "!ls"
+		if got := m.inputModeTitle(); got != "shell" {
+			t.Fatalf("shell inputModeTitle = %q, want shell", got)
+		}
+
+		// Enter in steer mode while busy sends SteerChatPromptCommand.
+		m.input = "focus on tests"
+		m.inputCursor = len(m.input)
+		drainCmd(m.submitInput())
+		if len(m.turnQueue) != 0 {
+			t.Fatalf("turnQueue = %d, want 0 (should steer, not queue)", len(m.turnQueue))
+		}
+		if len(rt.sent) != 1 {
+			t.Fatalf("sent = %d commands, want 1 SteerChatPromptCommand", len(rt.sent))
+		}
+		if steer, ok := rt.sent[0].(tauchat.SteerChatPromptCommand); !ok || steer.Prompt != "focus on tests" {
+			t.Fatalf("sent[0] = %#v, want SteerChatPromptCommand{Prompt: focus on tests}", rt.sent[0])
+		}
+
+		// Ctrl+S in steer mode while busy queues behind the running turn instead.
+		rt.sent = nil
+		m.input = "follow up next turn"
+		m.inputCursor = len(m.input)
+		drainCmd(m.handleSteer())
+		if len(rt.sent) != 0 {
+			t.Fatalf("Ctrl+S in steer mode sent %d immediate commands, want 0 (queued)", len(rt.sent))
+		}
+		if len(m.turnQueue) != 1 || m.turnQueue[0].text != "follow up next turn" {
+			t.Fatalf("turnQueue = %+v, want queued follow-up", m.turnQueue)
+		}
+		if !strings.Contains(m.notification, "queued") {
+			t.Fatalf("notification = %q, want queued notice", m.notification)
+		}
+
+		// Empty Ctrl+S in steer mode while busy is a no-op.
+		m.input = ""
+		if cmd := m.handleSteer(); cmd != nil {
+			t.Fatal("expected nil cmd for empty Ctrl+S in steer mode")
+		}
+	})
+
+	t.Run("queue mode default Enter queues and Ctrl+S steers", func(t *testing.T) {
+		rt := &fakeRuntime{}
+		m := newTestModel(rt, nil)
+		m.agentState = agentStreaming
+		m.input = "next turn task"
+		m.inputCursor = len(m.input)
+
+		if got := m.inputModeTitle(); got != "chat" {
+			t.Fatalf("queue mode inputModeTitle = %q, want chat", got)
+		}
+		drainCmd(m.submitInput())
+		if len(m.turnQueue) != 1 || len(rt.sent) != 0 {
+			t.Fatalf("queue mode Enter: queue=%d sent=%d, want 1, 0", len(m.turnQueue), len(rt.sent))
+		}
+
+		m.input = "steer right now"
+		m.inputCursor = len(m.input)
+		drainCmd(m.handleSteer())
+		if len(rt.sent) != 1 {
+			t.Fatalf("queue mode Ctrl+S: sent=%d, want 1", len(rt.sent))
+		}
+		if _, ok := rt.sent[0].(tauchat.SteerChatPromptCommand); !ok {
+			t.Fatalf("sent[0] = %T, want SteerChatPromptCommand", rt.sent[0])
+		}
+	})
+}

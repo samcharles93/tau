@@ -117,7 +117,7 @@ func utilitySlashCommands() []slashEntry {
 			run:         (*model).cmdSummarize,
 		},
 		{
-			name: "config", usage: "[check]", description: "validate the loaded configuration and report all issues",
+			name: "config", usage: "[check]", description: "open settings overlay, or validate configuration with /config check",
 			run: (*model).cmdConfig,
 		},
 		{
@@ -428,7 +428,7 @@ func (m *model) cmdModel(modelID string) tea.Cmd {
 		return m.setNotification(fmt.Sprintf("model %q not found - try /refresh", modelID))
 	}
 
-	effort := defaultEffortForModel(model)
+	effort := m.defaultReasoningEffortForModel(model)
 	m.modelName = model.ID
 	m.reasoningEffort = effort
 	patch := tauchat.ChatSessionPatch{Model: &model, ReasoningEffort: &effort}
@@ -820,12 +820,14 @@ func (m *model) cmdSummarize(args string) tea.Cmd {
 	)
 }
 
-// cmdConfig handles /config check: it asks the coordinator for a full config
-// validation report (all issues, not just the first) via ConfigCheckCommand.
-// The report arrives as a ConfigCheckedEvent and is rendered to scrollback.
+// cmdConfig opens /settings when invoked bare, or handles /config check by
+// asking the coordinator for a full configuration validation report via
+// ConfigCheckCommand.
 func (m *model) cmdConfig(args string) tea.Cmd {
 	switch strings.ToLower(strings.TrimSpace(args)) {
-	case "", "check", "validate":
+	case "":
+		return m.cmdSettings("")
+	case "check", "validate":
 		return tea.Batch(
 			sendCommand(m.runtime, tauchat.ConfigCheckCommand{
 				RequestedAt: time.Now().UTC(),
@@ -833,7 +835,7 @@ func (m *model) cmdConfig(args string) tea.Cmd {
 			m.setNotification("checking configuration…"),
 		)
 	default:
-		return m.setNotification("usage: /config check")
+		return m.setNotification("usage: /config [check]")
 	}
 }
 
@@ -992,6 +994,14 @@ func nextEffort(current string, levels []string) string {
 		return levels[0]
 	}
 	return levels[0]
+}
+
+func (m *model) defaultReasoningEffortForModel(model tauchat.ChatModelRef) string {
+	pref := strings.ToLower(strings.TrimSpace(m.defaultReasoningEffort))
+	if pref != "" && pref != "auto" && slices.Contains(model.Config.ReasoningEfforts, pref) {
+		return pref
+	}
+	return defaultEffortForModel(model)
 }
 
 func defaultEffortForModel(model tauchat.ChatModelRef) string {

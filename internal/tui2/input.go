@@ -229,6 +229,30 @@ func (m *model) moveCursorVert(dir int) {
 	m.inputCursor = linePos(lines, target, col)
 }
 
+const (
+	messageModeQueue = "queue"
+	messageModeSteer = "steer"
+)
+
+func (m *model) effectiveMessageMode() string {
+	if strings.EqualFold(strings.TrimSpace(m.messageMode), messageModeSteer) {
+		return messageModeSteer
+	}
+	return messageModeQueue
+}
+
+// busySteerCue reports whether the composer should display the steer cue while
+// a turn is running in steer mode (plain prompt text injects before the next
+// tool or model step on Enter, while slash, skill, and shell commands retain
+// their normal chrome).
+func (m *model) busySteerCue() bool {
+	if !m.inResponse() || m.effectiveMessageMode() != messageModeSteer {
+		return false
+	}
+	text := strings.TrimSpace(m.input)
+	return !strings.HasPrefix(text, "/") && !strings.HasPrefix(text, "!") && !strings.HasPrefix(text, "$")
+}
+
 // inputPromptSpec returns the rendered prompt prefix and how many leading
 // runes of line 0 of m.input are represented by that prefix ("!" -> 1,
 // "!!" -> 2) so the prefix isn't duplicated in the input buffer display.
@@ -243,6 +267,9 @@ func (m *model) inputPromptSpec() (prefix string, stripRunes int) {
 	}
 	if strings.HasPrefix(m.input, "!") {
 		return inputShellPromptStyle.Render("! "), 1
+	}
+	if m.busySteerCue() {
+		return inputSteerPromptStyle.Render("(steer) > "), 0
 	}
 	return inputPromptStyle.Render("> "), 0
 }
@@ -552,7 +579,7 @@ func (m *model) inputModePlaceholder() string {
 }
 
 func (m *model) inputModeTitle() string {
-	if m.steering {
+	if m.steering || m.busySteerCue() {
 		return "steer"
 	}
 	if m.inputModeCommand != "" {
@@ -853,10 +880,10 @@ func (m *model) submitInput() tea.Cmd {
 		return m.resolvePrompt()
 	}
 
-	// A response in-flight does NOT make Enter steer - that's the dedicated
-	// Ctrl+S hotkey's job (see handleSteer's ctrl+s binding). A plain Enter
-	// falls through to the normal submit path below, whose startOrQueueTurn
-	// call queues the message behind the running turn instead.
+	// When a turn is already running, Enter either queues behind the turn
+	// (queue mode, default) or steers before the next tool/model step
+	// (steer mode). Ctrl+S offers the opposite action so both stay one
+	// keystroke away.
 	if m.bashRunning {
 		m.clearInput()
 		return m.setNotification("still waiting for a response…")
@@ -908,8 +935,23 @@ func (m *model) submitInput() tea.Cmd {
 	}
 	m.lastSubmit = time.Now()
 
-	// Queue or start a turn.
+	// Mid-turn steer mode injects the prompt before the next tool or model
+	// step via SteerChatPromptCommand; queue mode holds it for the next turn.
+	if m.inResponse() && m.effectiveMessageMode() == messageModeSteer {
+		return m.sendSteerPrompt(text, attachments)
+	}
 	return m.startOrQueueTurn(text, attachments)
+}
+
+func (m *model) sendSteerPrompt(text string, attachments []tauchat.ChatAttachment) tea.Cmd {
+	m.steering = true
+	return sendCommand(m.runtime, tauchat.SteerChatPromptCommand{
+		SessionID:   m.sessionID,
+		RequestID:   tauchat.NewRequestID(),
+		Prompt:      text,
+		Attachments: attachments,
+		SubmittedAt: time.Now().UTC(),
+	})
 }
 
 // startOrQueueTurn sends a prompt, queueing it behind a running turn.

@@ -1127,3 +1127,86 @@ func TestHandleConfigCheckedEventValid(t *testing.T) {
 		t.Errorf("notification = %q, want clean notification", m.notification)
 	}
 }
+
+func TestSnapshotAndChildTranscriptHydrateToolResult(t *testing.T) {
+	m := newTestModel(&fakeRuntime{}, nil)
+	m.width = 100
+
+	msgs := []tauchat.ChatMessage{
+		{Role: tauchat.ChatRoleUser, Content: "inspect files"},
+		{
+			Role: tauchat.ChatRoleAssistant,
+			ToolCalls: []tauchat.ChatToolCall{
+				{ID: "tc-1", Function: tauchat.ChatFunctionCall{Name: "read", Arguments: `{"path":"a.go"}`}},
+				{ID: "tc-2", Function: tauchat.ChatFunctionCall{Name: "shell", Arguments: `{"command":"false"}`}},
+				{ID: "tc-3", Function: tauchat.ChatFunctionCall{Name: "grep", Arguments: `{"pattern":"x"}`}},
+			},
+		},
+		{
+			Role:       tauchat.ChatRoleTool,
+			ToolCallID: "tc-1",
+			Content:    "package a",
+			ToolResult: &tauchat.ToolResultMetadata{
+				ToolName: "read",
+				Status:   "ok",
+				Duration: 240 * time.Millisecond,
+			},
+		},
+		{
+			Role:       tauchat.ChatRoleTool,
+			ToolCallID: "tc-2",
+			Content:    "exit status 1",
+			ToolResult: &tauchat.ToolResultMetadata{
+				ToolName: "shell",
+				Status:   "error",
+				Duration: 1500 * time.Millisecond,
+			},
+		},
+		{
+			Role:       tauchat.ChatRoleTool,
+			ToolCallID: "tc-3",
+			Content:    "no matches",
+		},
+	}
+
+	m.applySnapshot(tauchat.ChatSessionSnapshotEvent{State: tauchat.ChatSessionState{Messages: msgs}})
+	if len(m.committedGroups) != 1 {
+		t.Fatalf("committedGroups = %d, want 1", len(m.committedGroups))
+	}
+	tools := m.committedGroups[0].tools
+	if len(tools) != 3 {
+		t.Fatalf("tools = %d, want 3", len(tools))
+	}
+	if tools[0].status != "done" || tools[0].elapsed != 240*time.Millisecond {
+		t.Errorf("tools[0] = (status=%q, elapsed=%v), want (done, 240ms)", tools[0].status, tools[0].elapsed)
+	}
+	if tools[1].status != "error" || tools[1].elapsed != 1500*time.Millisecond {
+		t.Errorf("tools[1] = (status=%q, elapsed=%v), want (error, 1.5s)", tools[1].status, tools[1].elapsed)
+	}
+	if tools[2].status != "done" || tools[2].elapsed != 0 {
+		t.Errorf("tools[2] = (status=%q, elapsed=%v), want (done, 0)", tools[2].status, tools[2].elapsed)
+	}
+
+	childLines := m.renderChildTranscriptLines([]tauchat.ChatMessage{
+		{
+			Role: tauchat.ChatRoleAssistant,
+			ToolCalls: []tauchat.ChatToolCall{
+				{ID: "tc-err", Function: tauchat.ChatFunctionCall{Name: "shell", Arguments: `{"command":"false"}`}},
+			},
+		},
+		{
+			Role:       tauchat.ChatRoleTool,
+			ToolCallID: "tc-err",
+			Content:    "exit status 1",
+			ToolResult: &tauchat.ToolResultMetadata{
+				ToolName: "shell",
+				Status:   "error",
+				Duration: 1500 * time.Millisecond,
+			},
+		},
+	}, 90)
+	childPlain := stripANSI(strings.Join(childLines, "\n"))
+	if !strings.Contains(childPlain, "✗") || !strings.Contains(childPlain, "1.5s") {
+		t.Errorf("child transcript missing error glyph or 1.5s duration:\n%s", childPlain)
+	}
+}

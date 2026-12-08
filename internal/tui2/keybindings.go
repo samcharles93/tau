@@ -366,10 +366,10 @@ func (m *model) dispatchEditKey(msg tea.KeyPressMsg) tea.Cmd {
 	}
 }
 
-// handleSteer sends a steering command mid-turn, or - while idle - falls
-// through to a normal submit rather than rejecting the keystroke, so
-// whatever the user typed is never silently lost. Mirrors
-// internal/tui/inline_chat.go's onSteer.
+// handleSteer handles Ctrl+S: while idle it falls through to a normal submit
+// so typed text is never lost. While a turn is running, it injects a steering
+// prompt before the next tool or model step in queue mode, or queues behind
+// the running turn in steer mode so both actions stay one keystroke away.
 func (m *model) handleSteer() tea.Cmd {
 	text := strings.TrimSpace(m.input)
 	attachments := m.liveAttachments(text)
@@ -389,6 +389,16 @@ func (m *model) handleSteer() tea.Cmd {
 		return m.startOrQueueTurn(text, attachments)
 	}
 
+	if m.effectiveMessageMode() == messageModeSteer {
+		if text == "" {
+			return nil
+		}
+		m.clearInput()
+		m.history = append(m.history, text)
+		m.historyIdx = -1
+		return m.startOrQueueTurn(text, attachments)
+	}
+
 	m.clearInput()
 	if text == "" {
 		// No visible feedback needed here - the status bar already shows a
@@ -398,14 +408,7 @@ func (m *model) handleSteer() tea.Cmd {
 	}
 	m.history = append(m.history, text)
 	m.historyIdx = -1
-	m.steering = true
-	return sendCommand(m.runtime, tauchat.SteerChatPromptCommand{
-		SessionID:   m.sessionID,
-		RequestID:   tauchat.NewRequestID(),
-		Prompt:      text,
-		Attachments: attachments,
-		SubmittedAt: time.Now().UTC(),
-	})
+	return m.sendSteerPrompt(text, attachments)
 }
 
 // handleBashCommand runs a "!" (or "!!") bash-mode command. trimmed is the

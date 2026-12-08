@@ -352,16 +352,62 @@ func TestCmdConfigCheckSendsCommand(t *testing.T) {
 	rt := &fakeRuntime{}
 	m := newTestModel(rt, nil)
 
-	for _, arg := range []string{"", "check", "validate"} {
+	for _, arg := range []string{"check", "validate"} {
 		drainCmd(m.cmdConfig(arg))
 	}
-	if len(rt.sent) != 3 {
-		t.Fatalf("sent %d commands, want 3", len(rt.sent))
+	if len(rt.sent) != 2 {
+		t.Fatalf("sent %d commands, want 2", len(rt.sent))
 	}
 	for i, c := range rt.sent {
 		if _, ok := c.(tauchat.ConfigCheckCommand); !ok {
 			t.Errorf("sent[%d] = %T, want ConfigCheckCommand", i, c)
 		}
+	}
+}
+
+func TestCmdConfigBareOpensSettings(t *testing.T) {
+	rt := &fakeRuntime{}
+	m := newTestModel(rt, nil)
+	m.settings = newFakeSettingsController()
+
+	cmd := m.cmdConfig("")
+	if m.settingsOverlay == nil {
+		t.Fatal("expected bare /config to open settings overlay")
+	}
+	if cmd == nil {
+		t.Fatal("expected async load cmd from bare /config")
+	}
+	if len(rt.sent) != 0 {
+		t.Fatalf("sent %d commands, want 0 (should open /settings, not ConfigCheckCommand)", len(rt.sent))
+	}
+}
+
+func TestCmdModelHonorsDefaultReasoningEffort(t *testing.T) {
+	rt := &fakeRuntime{}
+	m := newTestModel(rt, nil)
+	reasoner := tauchat.ChatModelRef{ID: "reasoner", Provider: "openai"}
+	reasoner.Config.ReasoningEfforts = []string{"low", "medium", "high"}
+	limited := tauchat.ChatModelRef{ID: "limited", Provider: "openai"}
+	limited.Config.ReasoningEfforts = []string{"low"}
+	m.availableModels = []tauchat.ChatModelRef{reasoner, limited}
+
+	m.defaultReasoningEffort = "high"
+	drainCmd(m.cmdModel("reasoner"))
+	if m.reasoningEffort != "high" {
+		t.Fatalf("reasoningEffort = %q, want %q", m.reasoningEffort, "high")
+	}
+
+	// Unsupported preference falls back to model default ("low").
+	drainCmd(m.cmdModel("limited"))
+	if m.reasoningEffort != "low" {
+		t.Fatalf("reasoningEffort for limited = %q, want %q", m.reasoningEffort, "low")
+	}
+
+	// "auto" preference falls back to model default ("medium").
+	m.defaultReasoningEffort = "auto"
+	drainCmd(m.cmdModel("reasoner"))
+	if m.reasoningEffort != "medium" {
+		t.Fatalf("reasoningEffort for auto = %q, want %q", m.reasoningEffort, "medium")
 	}
 }
 

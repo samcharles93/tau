@@ -194,13 +194,15 @@ type model struct {
 	// running binary's version and how to re-exec after an install. It returns
 	// the line to show, and whether a restart is now pending. Nil disables the
 	// command.
-	updateFn        func(ctx context.Context, install bool) (string, bool, error)
-	settings        tauchat.SettingsController
-	showReasoning   bool // reasoning is shown at all (peek or full)
-	reasoningPeek   bool // peek mode: live tail only, committed blocks collapsed
-	peekExpanded    bool // Ctrl+R widened the live peek to the full trace for this turn
-	reasoningEffort string
-	ctxWindow       int // context window size for % display
+	updateFn               func(ctx context.Context, install bool) (string, bool, error)
+	settings               tauchat.SettingsController
+	showReasoning          bool // reasoning is shown at all (peek or full)
+	reasoningPeek          bool // peek mode: live tail only, committed blocks collapsed
+	peekExpanded           bool // Ctrl+R widened the live peek to the full trace for this turn
+	reasoningEffort        string
+	defaultReasoningEffort string // preferred default effort on model switches ("", "auto", "low", "medium", "high")
+	messageMode            string // mid-turn Enter behavior: "queue" (default) or "steer"
+	ctxWindow              int    // context window size for % display
 
 	// skillsListPending records that the user ran /skills list, so the next
 	// SkillsChangedEvent may render the catalog into scrollback. Startup

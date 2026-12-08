@@ -111,7 +111,7 @@ func (m *model) handleSettingsSavedMsg(msg settingsSavedMsg) tea.Cmd {
 	}
 	st.snapshot = msg.snapshot
 	st.statusIsErr = false
-	m.applyLiveSettingChange(msg.key, msg.snapshot)
+	liveCmd := m.applyLiveSettingChange(msg.key, msg.snapshot)
 	st.flashKey = msg.key
 	st.flashFrames = settingsFlashTicks
 	st.flashOn = msg.on
@@ -123,10 +123,10 @@ func (m *model) handleSettingsSavedMsg(msg settingsSavedMsg) tea.Cmd {
 	default:
 		st.statusText = "Saved"
 	}
-	return m.startTick()
+	return tea.Batch(liveCmd, m.startTick())
 }
 
-func (m *model) applyLiveSettingChange(key string, snap tauchat.SettingsSnapshot) {
+func (m *model) applyLiveSettingChange(key string, snap tauchat.SettingsSnapshot) tea.Cmd {
 	for _, item := range snap.Items {
 		if item.Key != key {
 			continue
@@ -136,9 +136,23 @@ func (m *model) applyLiveSettingChange(key string, snap tauchat.SettingsSnapshot
 			m.setReasoningMode(item.StringValue)
 		case "ui.tool_calls_default_collapsed":
 			m.toolCallsDefaultCollapsed = item.BoolValue
+		case "ui.message_mode":
+			m.messageMode = item.StringValue
+		case "default_reasoning_effort":
+			m.defaultReasoningEffort = item.StringValue
+			val := strings.ToLower(strings.TrimSpace(item.StringValue))
+			if val != "" && slices.Contains(effortLevels(m.currentModelRef()), val) {
+				m.reasoningEffort = val
+				effort := val
+				return sendCommand(m.runtime, tauchat.UpdateChatSessionCommand{
+					SessionID: m.sessionID,
+					Patch:     tauchat.ChatSessionPatch{ReasoningEffort: &effort},
+				})
+			}
 		}
-		return
+		return nil
 	}
+	return nil
 }
 
 // handleSettingsKey consumes all keystrokes while the /settings overlay is open.

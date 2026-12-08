@@ -756,8 +756,8 @@ func (m *model) applySnapshot(e tauchat.ChatSessionSnapshotEvent) {
 //
 // toolCallsByID tracks each assistant tool_call's name/arguments so a later
 // ChatRoleTool message can be rendered as a real tool call instead of being
-// dropped - history has no per-call elapsed time or error flag, so replayed
-// calls always show status "done" with no timing. pendingTools batches a run
+// dropped; persisted ToolResult metadata hydrates error status and elapsed
+// duration when present. pendingTools batches a run
 // of consecutive tool results (uninterrupted by user/assistant text) so a
 // turn with many tool calls renders as one compact group instead of burying
 // the surrounding conversation.
@@ -868,17 +868,39 @@ func (b *snapshotBuilder) addAssistantMessage(msg tauchat.ChatMessage, idx int) 
 	}
 }
 
-// addToolMessage records a tool-result message as a pending done tool row,
-// named/argued from the matching assistant tool call seen earlier.
+// toolStateFromMessage builds a committed toolState from a persisted tool
+// message and its matching assistant tool call, hydrating error status and
+// elapsed duration from msg.ToolResult when available.
+func toolStateFromMessage(msg tauchat.ChatMessage, tc tauchat.ChatToolCall) toolState {
+	name := tc.Function.Name
+	status := "done"
+	var elapsed time.Duration
+	if msg.ToolResult != nil {
+		if name == "" && msg.ToolResult.ToolName != "" {
+			name = msg.ToolResult.ToolName
+		}
+		if msg.ToolResult.Status == "error" {
+			status = "error"
+		}
+		if msg.ToolResult.Duration > 0 {
+			elapsed = msg.ToolResult.Duration
+		}
+	}
+	return toolState{
+		id:      msg.ToolCallID,
+		name:    name,
+		args:    tc.Function.Arguments,
+		result:  msg.Content,
+		status:  status,
+		elapsed: elapsed,
+	}
+}
+
+// addToolMessage records a tool-result message as a pending tool row,
+// named and argued from the matching assistant tool call seen earlier.
 func (b *snapshotBuilder) addToolMessage(msg tauchat.ChatMessage) {
 	tc := b.toolCallsByID[msg.ToolCallID]
-	b.pendingTools = append(b.pendingTools, toolState{
-		id:     msg.ToolCallID,
-		name:   tc.Function.Name,
-		args:   tc.Function.Arguments,
-		result: msg.Content,
-		status: "done",
-	})
+	b.pendingTools = append(b.pendingTools, toolStateFromMessage(msg, tc))
 }
 
 // recordMessageRange records msg's on-screen line range when it has an ID.
@@ -964,13 +986,7 @@ func (m *model) renderChildTranscriptLines(messages []tauchat.ChatMessage, width
 			}
 		case tauchat.ChatRoleTool:
 			tc := toolCallsByID[msg.ToolCallID]
-			pendingTools = append(pendingTools, toolState{
-				id:     msg.ToolCallID,
-				name:   tc.Function.Name,
-				args:   tc.Function.Arguments,
-				result: msg.Content,
-				status: "done",
-			})
+			pendingTools = append(pendingTools, toolStateFromMessage(msg, tc))
 		default:
 			continue
 		}
