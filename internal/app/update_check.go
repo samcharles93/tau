@@ -106,6 +106,32 @@ func StartBackgroundUpdateCheck(ctx context.Context, version string, updatesCfg 
 	writeUpdateCache(cachePath)
 }
 
+// newUpdatesModeState initializes an atomic updates.mode holder from mode.
+func newUpdatesModeState(mode string) *atomic.Pointer[string] {
+	p := new(atomic.Pointer[string])
+	setUpdatesModeState(p, mode)
+	return p
+}
+
+// setUpdatesModeState stores the normalized updates.mode value into p.
+func setUpdatesModeState(p *atomic.Pointer[string], mode string) {
+	if p == nil {
+		return
+	}
+	v := strings.TrimSpace(mode)
+	p.Store(&v)
+}
+
+func currentUpdatesMode(mode *atomic.Pointer[string]) string {
+	if mode == nil {
+		return tauconfig.UpdatesModeWarn
+	}
+	if p := mode.Load(); p != nil && strings.TrimSpace(*p) != "" {
+		return strings.TrimSpace(*p)
+	}
+	return tauconfig.UpdatesModeWarn
+}
+
 // NewUpdateFunc returns the /update handler for the TUI. With install set it
 // downloads, verifies, and swaps in the new binary (updater.Run replaces the
 // running executable in place), then reports restart=true so the frontend can
@@ -115,8 +141,15 @@ func StartBackgroundUpdateCheck(ctx context.Context, version string, updatesCfg 
 // restartWanted is set on a successful install and read by RunChat after the
 // TUI has exited and released the terminal.
 func NewUpdateFunc(version string, updatesCfg tauconfig.UpdatesConfig, restartWanted *atomic.Bool) func(context.Context, bool) (string, bool, error) {
+	return NewUpdateFuncWithMode(version, newUpdatesModeState(updatesCfg.Mode), restartWanted)
+}
+
+// NewUpdateFuncWithMode returns the /update handler for the TUI, reading
+// updates.mode from mode on each call so live settings updates take effect
+// without restarting. A nil pointer defaults to "warn".
+func NewUpdateFuncWithMode(version string, mode *atomic.Pointer[string], restartWanted *atomic.Bool) func(context.Context, bool) (string, bool, error) {
 	return func(ctx context.Context, install bool) (string, bool, error) {
-		if updatesCfg.Mode == "disabled" {
+		if currentUpdatesMode(mode) == tauconfig.UpdatesModeDisabled {
 			return "updates are disabled (updates.mode: disabled)", false, nil
 		}
 

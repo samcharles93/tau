@@ -431,3 +431,23 @@ func TestUpdaterExports(t *testing.T) {
 	_ = updater.ErrDevBuild
 	_ = updater.Options{CheckOnly: true}
 }
+
+func TestNewUpdateFuncWithModeReflectsLiveToggle(t *testing.T) {
+	server := fakeUpdateServer(t, "v2.0.0")
+	t.Setenv("TAU_UPDATE_API_URL", server.URL)
+
+	mode := newUpdatesModeState(tauconfig.UpdatesModeDisabled)
+	fn := NewUpdateFuncWithMode("v1.0.0", mode, nil)
+
+	msg, restart, err := fn(t.Context(), false)
+	require.NoError(t, err)
+	assert.False(t, restart)
+	assert.Contains(t, msg, "disabled")
+
+	setUpdatesModeState(mode, tauconfig.UpdatesModeWarn)
+
+	msg, restart, err = fn(t.Context(), false)
+	require.NoError(t, err)
+	assert.False(t, restart)
+	assert.Contains(t, msg, "v2.0.0")
+}

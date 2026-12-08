@@ -455,6 +455,22 @@ func (c *Coordinator) Send(cmd chat.ChatCommand) error {
 	}
 }
 
+// SetAutoCompactEnabled updates whether automatic history compaction runs
+// before upcoming turns. Safe to call concurrently with active turns.
+func (c *Coordinator) SetAutoCompactEnabled(enabled bool) {
+	c.mu.Lock()
+	c.autoCompact.Enabled = enabled
+	c.mu.Unlock()
+}
+
+// AutoCompactEnabled reports whether automatic history compaction is enabled.
+func (c *Coordinator) AutoCompactEnabled() bool {
+	c.mu.Lock()
+	enabled := c.autoCompact.Enabled
+	c.mu.Unlock()
+	return enabled
+}
+
 // Close shuts down the coordinator gracefully.
 func (c *Coordinator) Close() {
 	c.closeOnce.Do(func() {

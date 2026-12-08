@@ -31,7 +31,10 @@ type TUIConfig struct {
 	// line to show the user and whether a restart is now pending. Provided by
 	// the app layer, which knows the running binary's version. Nil disables the
 	// command.
-	UpdateFunc    func(ctx context.Context, install bool) (string, bool, error)
+	UpdateFunc func(ctx context.Context, install bool) (string, bool, error)
+	// Settings loads and persists interactive user preferences for /settings.
+	// Nil disables the settings controller in the TUI.
+	Settings      tauchat.SettingsController
 	ShowReasoning bool
 	// ReasoningMode is tui2\'s reasoning display mode: "peek", "full" or "off".
 	ReasoningMode   string

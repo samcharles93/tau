@@ -71,7 +71,11 @@ func normalizeAutoCompactConfig(cfg tauconfig.AutoCompactConfig) tauconfig.AutoC
 }
 
 func (c *Coordinator) maybeAutoCompact(ctx context.Context, state chat.ChatSessionState, bearerToken string) (chat.ChatSessionState, bool, error) {
-	cfg := normalizeAutoCompactConfig(c.autoCompact)
+	c.mu.Lock()
+	rawAutoCompact := c.autoCompact
+	c.mu.Unlock()
+
+	cfg := normalizeAutoCompactConfig(rawAutoCompact)
 	if !cfg.Enabled {
 		return state, false, nil
 	}

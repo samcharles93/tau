@@ -173,7 +173,7 @@ func RunChat(ctx context.Context, opts ChatOptions) error {
 		go StartBackgroundUpdateCheck(ctx, opts.Version, opts.Config.Updates, bus)
 	}
 
-	tuiCfg := buildTUIConfig(opts, sessionID, model, available, initialCommands, bus, refresher, &restartWanted, onReady)
+	tuiCfg := buildTUIConfig(opts, cwd, coordinator, sessionID, model, available, initialCommands, bus, refresher, &restartWanted, onReady)
 
 	logStartupPhase("after-tui", t0)
 	tuiErr := tui.Run(ctx, coordinator, tuiCfg)
@@ -566,7 +566,14 @@ func finishChatRun(ctx context.Context, coordinator *agent.Coordinator, opts Cha
 }
 
 // buildTUIConfig assembles the TUI configuration for an interactive run.
-func buildTUIConfig(opts ChatOptions, sessionID string, model tauchat.ChatModelRef, available []tauchat.ChatModelRef, initialCommands []tauchat.CommandRef, bus *eventbus.Bus, refresher tui.ModelRefresher, restartWanted *atomic.Bool, onReady func()) tui.TUIConfig {
+func buildTUIConfig(opts ChatOptions, cwd string, coordinator *agent.Coordinator, sessionID string, model tauchat.ChatModelRef, available []tauchat.ChatModelRef, initialCommands []tauchat.CommandRef, bus *eventbus.Bus, refresher tui.ModelRefresher, restartWanted *atomic.Bool, onReady func()) tui.TUIConfig {
+	updatesMode := newUpdatesModeState(opts.Config.Updates.Mode)
+	settingsCtrl := newSettingsController(settingsControllerConfig{
+		ConfigPath:  tauconfig.GlobalPath(),
+		WorkingDir:  cwd,
+		Coordinator: coordinator,
+		UpdatesMode: updatesMode,
+	})
 	return tui.TUIConfig{
 		SessionID:                 sessionID,
 		ModelName:                 model.ID,
@@ -576,7 +583,8 @@ func buildTUIConfig(opts ChatOptions, sessionID string, model tauchat.ChatModelR
 		InitialCommands:           initialCommands,
 		Bus:                       bus,
 		RefreshModels:             refresher,
-		UpdateFunc:                NewUpdateFunc(opts.Version, opts.Config.Updates, restartWanted),
+		UpdateFunc:                NewUpdateFuncWithMode(opts.Version, updatesMode, restartWanted),
+		Settings:                  settingsCtrl,
 		ShowReasoning:             opts.Config.UI.ReasoningMode() != tauconfig.ReasoningOff,
 		ReasoningMode:             opts.Config.UI.ReasoningMode(),
 		ReasoningEffort:           opts.ReasoningEffort,

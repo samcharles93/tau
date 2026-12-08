@@ -348,4 +348,39 @@ func TestMaybeAutoCompactReserveTriggerFires(t *testing.T) {
 		require.NoError(t, err)
 		require.False(t, ok, "with the reserve disabled the 75%% ratio threshold is not reached, so nothing compacts")
 	})
+
+	t.Run("SetAutoCompactEnabled toggles compaction live and safely", func(t *testing.T) {
+		c := newCoordinator(t, config.AutoCompactConfig{Enabled: false, ThresholdRatio: 0.75, TargetRatio: 0.1})
+		state := newState(t)
+		c.mu.Lock()
+		c.sessions[state.SessionID] = &coordinatorSession{state: state}
+		c.mu.Unlock()
+
+		require.False(t, c.AutoCompactEnabled())
+		_, ok, err := c.maybeAutoCompact(t.Context(), *state, "")
+		require.NoError(t, err)
+		require.False(t, ok, "compaction must not run while disabled")
+
+		// Toggle concurrently while reading to verify mutex synchronization under -race.
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for i := range 20 {
+				c.SetAutoCompactEnabled(i%2 == 0)
+			}
+		}()
+		for range 20 {
+			_ = c.AutoCompactEnabled()
+		}
+		<-done
+
+		c.SetAutoCompactEnabled(true)
+		require.True(t, c.AutoCompactEnabled())
+		_, ok, err = c.maybeAutoCompact(t.Context(), *state, "")
+		require.NoError(t, err)
+		require.True(t, ok, "compaction must run once enabled live")
+
+		c.SetAutoCompactEnabled(false)
+		require.False(t, c.AutoCompactEnabled())
+	})
 }
