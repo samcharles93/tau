@@ -30,6 +30,8 @@ Consult this catalog before editing `provider/openai` or `provider/anthropic` in
 
 **tau's default local-Ollama routing bypasses ai-sdk's native Ollama provider.** `internal/providers/catalog.go`'s built-in `"ollama"` catalog entry sets no `Class`, so it resolves through `resolveProviderClass` to the generic `"openai-compatible"` runtime class - ai-sdk's `provider/openai.Provider` pointed at Ollama's `/v1` endpoint - not `provider/ollama` (which talks to the native `/api/chat`). A fix to `provider/ollama/ollama.go` does not reach default zero-config local-Ollama users in tau. Check which class a catalog entry resolves to before assuming a provider-level fix reaches them.
 
+**OpenAI-compatible streams can send `delta.content` as an array of content blocks.** Confirmed live via Mistral through tau's OpenAI-compatible path (2026-12-09): `/chat/completions` streams and non-streaming responses may return `/choices/0/delta/content` (or `message.content`) as an array of objects (`{"type":"text","text":"..."}`, `{"type":"output_text","text":"..."}`, or `{"type":"thinking","thinking":[...]}` / `reasoning` / `thought`) instead of a plain string. `ai-sdk` v0.11.0 decodes both string and array forms via `internal/openaichat.ExtractContent` across `provider/openai` and `internal/openaichat`.
+
 ## Anthropic
 
 **Two distinct, model-dependent thinking APIs.** Check the model name before building a `thinking` block:
