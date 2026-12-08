@@ -1,6 +1,6 @@
 package tui2
 
-// Horizontal content padding — the indent applied to continuation lines
+// Horizontal content padding: the indent applied to continuation lines
 // and the left gutter for all chat content inside the viewport.
 const (
 	contentPadLeft  = 2 // unified 2-column left gutter for transcript content

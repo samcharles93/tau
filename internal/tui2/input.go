@@ -593,7 +593,7 @@ func (m *model) inputModeChrome() (title string, borderStyle, titleStyle lipglos
 	case "chat":
 		return title, inputBoxStyle, boxTitleStyle
 	default:
-		// Active agent modes (e.g. Planning, Research).
+		// Active agent modes (for example, Planning or Research).
 		return title, inputBoxStyle, inputPromptStyle
 	}
 }

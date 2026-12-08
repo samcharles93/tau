@@ -50,9 +50,9 @@ func renderStreamingLines(text string, width int) []string {
 	return lines
 }
 
-// appendBlankGap ensures at least count blank separator lines sit at the tail
-// of m.renderedLines before the next block is appended. It is a no-op on an
-// empty viewport and avoids double-stacking blank lines when trailing gaps are
+// appendBlankGap appends blank separator lines until at least count trailing
+// empty strings sit at the tail of m.renderedLines. It is a no-op on an empty
+// viewport and avoids double-stacking blank lines when trailing gaps are
 // already present.
 func (m *model) appendBlankGap(count int) {
 	if count <= 0 || len(m.renderedLines) == 0 {

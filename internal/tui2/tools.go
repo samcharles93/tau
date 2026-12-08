@@ -978,7 +978,7 @@ func (m *model) renderToolBox(t toolState, expanded bool, _, width int) string {
 }
 
 // toolSettledDuration returns the settled execution duration for t, falling
-// back to CodemodeDetails.DurationMs when t.elapsed was not recorded.
+// back to CodemodeDetails DurationMs when t.elapsed was not recorded.
 func toolSettledDuration(t toolState) time.Duration {
 	if t.elapsed > 0 {
 		return t.elapsed
@@ -1226,10 +1226,11 @@ func (m *model) storeExpandedToolCache(id string, entry expandedToolCacheEntry) 
 }
 
 // looksLikeMarkdown reports whether content contains structural markdown
-// markers that glamour should render: line-leading headings (# / ## / ### ),
-// fenced code blocks (```), at least two bullet list lines (- / * ), or paired
-// bold markers (**...**). Deliberately avoids matching inline "> " so command
-// and codemode markers like "==> text 1/2 <==" are not misclassified.
+// markers that glamour should render: line-leading headings (`# `, `## `,
+// `### `), fenced code blocks (```` ``` ````), at least two bullet list lines
+// (`- ` or `* `), or paired bold markers (`**text**`). Deliberately avoids
+// matching inline `> ` so command and codemode markers like `==> text 1/2 <==`
+// are not misclassified.
 func looksLikeMarkdown(content string) bool {
 	if strings.Count(content, "**") >= 2 {
 		return true

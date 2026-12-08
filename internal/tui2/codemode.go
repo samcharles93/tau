@@ -57,9 +57,9 @@ func codemodeBody(d tools.CodemodeDetails) []string {
 // renderCodemodeExpanded renders a finished codemode call for the expanded
 // single-layer tool box: a dim "script:" label with syntax-highlighted JS
 // (2-space indented, falling back to plain 2-space indent when mdCache is
-// nil), a dim "calls:" label with status-colored glyphs preserving
+// nil), a dim "calls:" label with status-colored call rows preserving
 // "  ✓ <name> (<N>ms)", and output lines with raw "==> text N/M <==" markers
-// and "Script completed in ..." footers styled dim.
+// and `Script completed in ` footers styled dim.
 func (m *model) renderCodemodeExpanded(t toolState, d tools.CodemodeDetails, width int) string {
 	var lines []string
 
