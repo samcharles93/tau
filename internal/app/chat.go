@@ -725,6 +725,9 @@ func buildCoordinator(ctx context.Context, cfg coordinatorConfig) (*agent.Coordi
 	if err := registerAgentTool(registry, cfg, cwd); err != nil {
 		return nil, nil, nil, err
 	}
+	if err := registerCodemodeTool(registry, cfg, coordinator); err != nil {
+		return nil, nil, nil, err
+	}
 
 	return coordinator, pluginMgr.ExtensionCommands(ctx), pluginMgr, nil
 }
@@ -839,6 +842,33 @@ func registerAgentTool(registry *tools.Registry, cfg coordinatorConfig, cwd stri
 	}
 	if err := registry.Register(tools.NewAgentTool(agentCfg)); err != nil {
 		return fmt.Errorf("registering agent tool: %w", err)
+	}
+	return nil
+}
+
+// registerCodemodeTool registers the codemode scripting tool when the config
+// enables it, or when TAU_CODEMODE overrides the config for this run. The
+// nested call policy comes from the coordinator, so a call made inside a script
+// passes the same permission filter and plugin hooks as a direct one.
+func registerCodemodeTool(registry *tools.Registry, cfg coordinatorConfig, coordinator *agent.Coordinator) error {
+	codemodeCfg := cfg.ChatOptions.Config.Codemode.WithDefaults()
+	if enabled, ok := tauconfig.CodemodeEnabledFromEnv(); ok {
+		codemodeCfg.Enabled = enabled
+	}
+	if !codemodeCfg.Enabled {
+		return nil
+	}
+	if err := tools.RegisterCodemodeTool(registry, tools.CodemodeConfig{
+		Enabled:            true,
+		Timeout:            codemodeCfg.Timeout,
+		MaxOutputTokens:    codemodeCfg.MaxOutputTokens,
+		InlineBudgetTokens: codemodeCfg.InlineBudgetTokens,
+		MaxToolCalls:       codemodeCfg.MaxToolCalls,
+		MaxConcurrency:     codemodeCfg.MaxConcurrency,
+		DenyTools:          codemodeCfg.DenyTools,
+		DeclareTools:       codemodeCfg.KeepDeclared,
+	}, coordinator.CodemodePolicy); err != nil {
+		return fmt.Errorf("registering codemode tool: %w", err)
 	}
 	return nil
 }

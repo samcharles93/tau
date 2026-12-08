@@ -126,7 +126,7 @@ func (c *Coordinator) compactState(ctx context.Context, state chat.ChatSessionSt
 	compactState := chat.CloneChatSessionState(&state)
 	compactState.SystemPrompt = RenderAgentPrompt(def, c.projectDir)
 	compactState.PromptParts = map[string]int{PromptPartAgent: len(compactState.SystemPrompt)}
-	compactState.Messages = append([]chat.ChatMessage(nil), history...)
+	compactState.Messages = clampToolResultsForCompaction(history)
 	compactState.Messages = append(compactState.Messages, chat.ChatMessage{
 		ID:        chat.NewMessageID(),
 		Role:      chat.ChatRoleUser,
@@ -194,6 +194,31 @@ func (c *Coordinator) compactState(ctx context.Context, state chat.ChatSessionSt
 	state.Messages = replacement
 	state.UpdatedAt = time.Now().UTC()
 	return state, nil
+}
+
+// compactionToolResultChars caps how much of one tool result reaches the
+// summarisation request. Tool results are the largest contributors to context
+// - a single codemode or shell result can be tens of thousands of tokens - so
+// sending them whole makes the summariser pay for exactly the content it is
+// there to summarize away, and risks overflowing the model it runs on. The
+// marker keeps the truncation visible rather than silently lossy.
+const compactionToolResultChars = 2000
+
+// clampToolResultsForCompaction returns a copy of messages with tool results
+// shortened. Every other field, and every other role, is left alone: the
+// summary has to be able to read what the user and the model actually said.
+func clampToolResultsForCompaction(messages []chat.ChatMessage) []chat.ChatMessage {
+	out := make([]chat.ChatMessage, len(messages))
+	copy(out, messages)
+	for i, msg := range out {
+		if msg.Role != chat.ChatRoleTool || len(msg.Content) <= compactionToolResultChars {
+			continue
+		}
+		dropped := len(msg.Content) - compactionToolResultChars
+		out[i].Content = msg.Content[:compactionToolResultChars] +
+			fmt.Sprintf("\n[... %d characters truncated for the summary ...]", dropped)
+	}
+	return out
 }
 
 func splitCompactionHistory(messages []chat.ChatMessage) ([]chat.ChatMessage, *chat.ChatMessage) {

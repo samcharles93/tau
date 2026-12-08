@@ -222,6 +222,7 @@ providers:
 - [Agent Coordinator](agent.md) - turn loop, command handlers, tool execution, prompts
 - [Chat Types](chat-types.md) - complete command/event reference, core types
 - [Tools](tools.md) - registry, built-in tools, mutation queue, UIBridge
+- [Codemode](codemode.md) - model-written JavaScript that calls tau's tools
 - [Commands](commands.md) - slash command registry, custom commands
 
 ### UI Systems

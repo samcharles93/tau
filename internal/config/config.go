@@ -40,6 +40,8 @@ type Config struct {
 	// Metrics configures observability export and tracking.
 	Metrics     MetricsConfig     `yaml:"metrics"`
 	AutoCompact AutoCompactConfig `yaml:"auto_compact"`
+	// Codemode configures the codemode scripting tool.
+	Codemode CodemodeConfig `yaml:"codemode"`
 	// Updates configures background update check behaviour.
 	Updates UpdatesConfig `yaml:"updates"`
 }
@@ -262,6 +264,7 @@ func (c *Config) UnmarshalYAML(value *yaml.Node) error {
 		SkillPaths      []string                  `yaml:"skill_paths"`
 		Metrics         MetricsConfig             `yaml:"metrics"`
 		AutoCompact     AutoCompactConfig         `yaml:"auto_compact"`
+		Codemode        CodemodeConfig            `yaml:"codemode"`
 		Updates         UpdatesConfig             `yaml:"updates"`
 	}
 	var raw rawConfig
@@ -280,6 +283,7 @@ func (c *Config) UnmarshalYAML(value *yaml.Node) error {
 	c.SkillPaths = raw.SkillPaths
 	c.Metrics = raw.Metrics
 	c.AutoCompact = raw.AutoCompact
+	c.Codemode = raw.Codemode
 	c.Updates = raw.Updates
 	if raw.Providers.Kind != 0 {
 		providers, err := decodeProviders(raw.Providers)
@@ -1505,6 +1509,8 @@ func configWarnings(cfg Config) []ConfigIssue {
 	if def := strings.TrimSpace(cfg.DefaultProvider); def != "" && !providerNames[def] {
 		warn("default_provider %q is not in the providers list", def)
 	}
+
+	issues = append(issues, codemodeWarnings(cfg.Codemode)...)
 
 	// Plugin config blocks are free-form YAML, so only well-known path-like
 	// keys are checked, and only when they hold a string. Paths resolve

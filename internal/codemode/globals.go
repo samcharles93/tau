@@ -127,7 +127,7 @@ func (r *run) installStore() {
 func (r *run) installTools(ctx context.Context) {
 	vm := r.vm
 	tools := vm.NewObject()
-	for _, spec := range r.sandbox.tools {
+	for _, spec := range r.tools {
 		fn := func(call goja.FunctionCall) goja.Value { return r.startCall(ctx, spec, call) }
 		if err := tools.Set(spec.Name, fn); err != nil {
 			panic(fmt.Sprintf("codemode: installing tool %q: %v", spec.Name, err))
@@ -145,8 +145,8 @@ func (r *run) installTools(ctx context.Context) {
 // script can find a tool the description doesn't list.
 func (r *run) installDiscovery() {
 	vm := r.vm
-	all := make([]any, 0, len(r.sandbox.tools))
-	for _, spec := range r.sandbox.tools {
+	all := make([]any, 0, len(r.tools))
+	for _, spec := range r.tools {
 		all = append(all, map[string]any{
 			"name":        ToIdentifier(spec.Name),
 			"description": spec.Description,
@@ -155,11 +155,11 @@ func (r *run) installDiscovery() {
 	setGlobal(vm, "ALL_TOOLS", vm.ToValue(all))
 
 	setGlobal(vm, "searchTools", func(call goja.FunctionCall) goja.Value {
-		return vm.ToValue(SearchTools(r.sandbox.tools, call.Argument(0).String(), searchLimit(call.Argument(1))))
+		return vm.ToValue(SearchTools(r.tools, call.Argument(0).String(), searchLimit(call.Argument(1))))
 	})
 
 	setGlobal(vm, "describeTool", func(call goja.FunctionCall) goja.Value {
-		spec, ok := FindTool(r.sandbox.tools, call.Argument(0).String())
+		spec, ok := FindTool(r.tools, call.Argument(0).String())
 		if !ok {
 			return goja.Undefined()
 		}

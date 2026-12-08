@@ -141,6 +141,7 @@ internal/app/ (orchestration: creates eventbus.Bus, wires subsystems as Clients)
         ├─► internal/agent/coordinator.go (agentic turn loop)
         │       │
         │       ├─► internal/agent/tools/ (built-in tools + registry)
+        │       ├─► internal/codemode/ (JS sandbox: model-written scripts calling those tools)
         │       ├─► internal/plugin/ (extension loading + execution)
         │       ├─► internal/skills/ (SKILL.md discovery)
         │       └─► internal/chat/ (types, commands, events)
@@ -446,6 +447,13 @@ Use this section to quickly find the right files for a given change.
     by edit/write tools) holds `Path`, `OldContent`, `NewContent` so callers (e.g. the TUI) can render before/after
     diffs without re-reading files from disk.
 - `internal/agent/tools/builtin.go` - `RegisterBuiltins()` - registers all built-in tools
+- `internal/agent/tools/codemode.go` - `codemode` tool: model-written JavaScript that calls the other tools. Scripts
+  run in `internal/codemode` (a leaf package: goja sandbox, prelude globals, declaration rendering, result formatting).
+  Every nested call routes through `NestedCallPolicy`, which the coordinator implements in
+  `internal/agent/coordinator_codemode.go` (`resolveToolName`, registry lookup, `CodemodeDenyTools`, `toolAllowed`, the
+  plugin `before_tool_exec` hook, then `tool.Execute`), so a call made from a script passes the same gates as a direct
+  one. `Result.Details` carries `CodemodeDetails` (script, per-call status and durations) for the TUI. Over-budget output
+  spills to a temp file, the same contract `shell` uses.
 - `internal/agent/tools/read.go` - File reading tool
 - `internal/agent/tools/write.go` - File writing tool (queued via MutationQueue)
 - `internal/agent/tools/edit.go` - File editing tool (queued via MutationQueue)
@@ -566,8 +574,16 @@ Use this section to quickly find the right files for a given change.
   - **Paths**: `Dir()`, `GlobalPath()`, `LocalPath()`, `SessionsDir()`, `SessionsDBPath()`
   - **Selection**: `ResolveProvider()`, `ProviderNames()`
   - **YAML unmarshaling**: Supports both kebab-case and camelCase variants for all fields
+  - **Compaction clamping**: `clampToolResultsForCompaction` (`internal/agent/compact.go`) caps each tool result at
+    `compactionToolResultChars` (2000) before it reaches the summarisation request, appending a marker with the dropped
+    count. Tool results are the largest context contributors, so sending them whole would make the summarizer pay for
+    the content it exists to remove.
   - **Auto-compaction**: `auto_compact.enabled`, `threshold_ratio`, `target_ratio`, and optional `model` configure
     coordinator-level history compaction before LLM calls.
+- `internal/config/codemode.go` - `CodemodeConfig` (the `codemode:` block): enabled, mode (`on`/`only`), timeout,
+  output and declaration budgets, call and concurrency caps, deny list and keep-declared list. `WithDefaults()` is the
+  single source of the numbers, `CodemodeEnabledFromEnv()` reads `TAU_CODEMODE`, and `codemodeWarnings()` feeds
+  `tau config check`.
 - Config file: `~/.config/tau/config.yaml` (global), `.tau.yaml` (project-local)
 
 ### Changing the Event Bus

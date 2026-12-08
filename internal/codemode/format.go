@@ -18,7 +18,13 @@ func (r Result) Format(maxOutputTokens int) (string, bool) {
 	if maxOutputTokens <= 0 {
 		maxOutputTokens = DefaultMaxOutputTokens
 	}
+	return truncateToTokens(r.Render(), maxOutputTokens)
+}
 
+// Render builds the model-facing text with no token budget applied. Format is
+// Render plus truncation; the caller spills Render to a file when it truncates
+// the result, so the model can go and read what it lost.
+func (r Result) Render() string {
 	var b strings.Builder
 	status := "Script completed"
 	if !r.OK {
@@ -67,8 +73,7 @@ func (r Result) Format(maxOutputTokens int) (string, bool) {
 		}
 	}
 
-	out := strings.TrimRight(b.String(), "\n")
-	return truncateToTokens(out, maxOutputTokens)
+	return strings.TrimRight(b.String(), "\n")
 }
 
 // firstStackLines keeps the first n frames of a stack trace: enough to locate

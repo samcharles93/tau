@@ -74,6 +74,18 @@ auto_compact:
   threshold_ratio: 0.8
   target_ratio: 0.25
   model: compact-model
+codemode:
+  enabled: true
+  mode: only
+  timeout: 90s
+  max_output_tokens: 4000
+  inline_budget_tokens: 1200
+  max_tool_calls: 40
+  max_concurrency: 3
+  deny_tools:
+    - codemode
+  keep_declared:
+    - read
 updates:
   mode: warn
 `), &cfg)
@@ -99,6 +111,26 @@ updates:
 	checkFloatEq(t, "auto_compact.target_ratio", cfg.AutoCompact.TargetRatio, 0.25)
 	checkStr(t, "auto_compact.model", cfg.AutoCompact.Model, "compact-model")
 	checkStr(t, "updates.mode", cfg.Updates.Mode, "warn")
+	checkTrue(t, "codemode.enabled", cfg.Codemode.Enabled)
+	checkStr(t, "codemode.mode", cfg.Codemode.Mode, "only")
+	if cfg.Codemode.Timeout != 90*time.Second {
+		t.Fatalf("codemode.timeout = %v, want 90s", cfg.Codemode.Timeout)
+	}
+	if cfg.Codemode.MaxOutputTokens != 4000 {
+		t.Fatalf("codemode.max_output_tokens = %d, want 4000", cfg.Codemode.MaxOutputTokens)
+	}
+	if cfg.Codemode.InlineBudgetTokens != 1200 {
+		t.Fatalf("codemode.inline_budget_tokens = %d, want 1200", cfg.Codemode.InlineBudgetTokens)
+	}
+	if cfg.Codemode.MaxToolCalls != 40 {
+		t.Fatalf("codemode.max_tool_calls = %d, want 40", cfg.Codemode.MaxToolCalls)
+	}
+	if cfg.Codemode.MaxConcurrency != 3 {
+		t.Fatalf("codemode.max_concurrency = %d, want 3", cfg.Codemode.MaxConcurrency)
+	}
+	if len(cfg.Codemode.KeepDeclared) != 1 || cfg.Codemode.KeepDeclared[0] != "read" {
+		t.Fatalf("codemode.keep_declared = %v, want [read]", cfg.Codemode.KeepDeclared)
+	}
 
 	// Providers
 	if len(cfg.Providers) != 1 {

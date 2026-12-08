@@ -8,6 +8,21 @@
 # Well-known providers are auto-detected when their API key env var is set.
 # See docs/ai-sdk.md for the full provider list and integration details.
 
+# Codemode: model-written JavaScript that calls the tools above, with only the
+# script's output reaching the model. Off by default. See docs/codemode.md.
+codemode:
+  enabled: false
+  mode: on
+  timeout: 120s
+  max_output_tokens: 10000
+  inline_budget_tokens: 3000
+  max_tool_calls: 100
+  max_concurrency: 4
+  deny_tools:
+    - codemode
+    - agent
+  keep_declared: []
+
 # Default provider and model used when no --provider / --model flag is passed.
 default_provider: openrouter
 default_model: deepseek/deepseek-chat-v3-0324

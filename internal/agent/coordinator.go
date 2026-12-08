@@ -85,6 +85,7 @@ type Coordinator struct {
 	lastSkillsConfig  skills.DiscoveryConfig
 	effectiveTools    map[string]bool // immutable ceiling (set at construction); nil = unrestricted
 	allowedTools      map[string]bool // active filter (intersected with effectiveTools); nil = no mode restriction
+	codemodeDenyTools []string
 	autoCompact       tauconfig.AutoCompactConfig
 	// appConfig is the loaded (merged, effective) runtime config, used by
 	// ConfigCheckCommand to run a full validation report. Nil when the
@@ -236,6 +237,12 @@ type CoordinatorConfig struct {
 	// using the calling session's current provider/model. Nil disables it.
 	SubagentExecutor SubagentExecutor
 
+	// CodemodeDenyTools names the tools a codemode script may not call. The
+	// coordinator enforces it on every nested call, so a script can't reach a
+	// tool the model itself can't, and can't recurse into codemode or spawn a
+	// child agent behind one tool call. Empty means no deny list.
+	CodemodeDenyTools []string
+
 	// MetricsConfig controls observability export. Session tracking is
 	// always on; Dir enables file export when non-empty.
 	MetricsConfig tauconfig.MetricsConfig
@@ -330,6 +337,7 @@ func newCoordinatorStruct(ctx context.Context, cancel context.CancelFunc, cfg Co
 		skillsMgr:         cfg.SkillsManager,
 		commandRegistry:   cfg.CommandRegistry,
 		lastSkillsConfig:  cfg.SkillsDiscoveryConfig,
+		codemodeDenyTools: append([]string(nil), cfg.CodemodeDenyTools...),
 		autoCompact:       cfg.AutoCompact,
 		appConfig:         cfg.AppConfig,
 		maxTurns:          cfg.MaxTurns,

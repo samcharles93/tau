@@ -11,8 +11,9 @@ import (
 	"github.com/dop251/goja"
 )
 
-// Sandbox runs scripts against a fixed set of tools.
+// Sandbox runs scripts against a tool set.
 type Sandbox struct {
+	mu    sync.RWMutex
 	tools []ToolSpec
 	cfg   Config
 	slots chan struct{}
@@ -32,8 +33,25 @@ func New(tools []ToolSpec, cfg Config) *Sandbox {
 // Config returns the sandbox's effective configuration.
 func (s *Sandbox) Config() Config { return s.cfg }
 
-// Tools returns the sandbox's tool set.
-func (s *Sandbox) Tools() []ToolSpec { return s.tools }
+// Tools returns a copy of the sandbox's tool set.
+func (s *Sandbox) Tools() []ToolSpec {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]ToolSpec, len(s.tools))
+	copy(out, s.tools)
+	return out
+}
+
+// SetTools replaces the tool set for subsequent executions. A host that
+// registers tools at runtime calls this between executions; an execution that
+// has already started keeps the set it began with.
+func (s *Sandbox) SetTools(tools []ToolSpec) {
+	provided := make([]ToolSpec, len(tools))
+	copy(provided, tools)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.tools = provided
+}
 
 func withDefaults(cfg Config) Config {
 	set := func(dst *int, def int) {
@@ -101,6 +119,7 @@ func (s *Sandbox) release() { <-s.slots }
 type run struct {
 	sandbox  *Sandbox
 	code     string
+	tools    []ToolSpec
 	opts     ExecOptions
 	started  time.Time
 	vm       *goja.Runtime
@@ -138,6 +157,7 @@ func newRun(s *Sandbox, code string, opts ExecOptions) *run {
 		vm:        vm,
 		sandbox:   s,
 		code:      code,
+		tools:     s.Tools(),
 		opts:      opts,
 		started:   time.Now(),
 		jobs:      make(chan func(), 64),

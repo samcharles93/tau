@@ -531,6 +531,16 @@ metrics:
   dir: /custom/metrics/path
   session: false
   tui: false
+codemode:
+  enabled: false
+  mode: ""
+  timeout: 0s
+  max_output_tokens: 0
+  inline_budget_tokens: 0
+  max_tool_calls: 0
+  max_concurrency: 0
+  deny_tools: []
+  keep_declared: []
 updates:
   mode: ""
 `

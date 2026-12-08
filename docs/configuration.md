@@ -98,6 +98,38 @@ updates:
 > from update checks. Only release builds downloaded from GitHub releases are
 > eligible. See `tau update --help` for the manual update flow.
 
+## Codemode
+
+The `codemode` section configures the scripting tool: model-written JavaScript that calls tau's own tools, with only the
+script's output reaching the model. It's off by default.
+
+```yaml
+codemode:
+  enabled: true
+  mode: on
+  timeout: 120s
+  max_output_tokens: 10000
+  inline_budget_tokens: 3000
+  max_tool_calls: 100
+  max_concurrency: 4
+  deny_tools: [codemode, agent]
+  keep_declared: []
+```
+
+| Key | Default | Meaning |
+|:---|:---|:---|
+| `enabled` | `false` | Registers the tool. |
+| `mode` | `on` | `on` declares tools normally; `only` hides every tool except codemode and `keep_declared`, so tools are reachable only from a script. |
+| `timeout` | `120s` | Per-script deadline, including time in tools. Minimum `5s`. |
+| `max_output_tokens` | `10000` | Model-facing output budget per call. |
+| `inline_budget_tokens` | `3000` | Tool declarations embedded in the codemode description. |
+| `max_tool_calls` | `100` | Nested calls per script. |
+| `max_concurrency` | `4` | In-flight nested calls per script. |
+| `deny_tools` | `codemode`, `agent` | Tools a script may not call. |
+| `keep_declared` | none | Tools that stay declared to the model in mode `only`. |
+
+Full behaviour, the script globals and the limits are in [codemode](codemode.md).
+
 ## Example Configurations
 
 ### Minimal (API Key)
@@ -167,6 +199,7 @@ plugins:
 | `TAU_MODELS_CATALOG_URL`      | Override models.dev catalog URL                         |
 | `TAU_MODELS_CATALOG_TTL`      | Override catalog cache TTL                              |
 | `TAU_SCHEDULE_INTERVAL`       | Set plugin schedule tick interval                       |
+| `TAU_CODEMODE`                | Enable or disable codemode for this run (`1`/`0`)       |
 | Provider-specific `*_API_KEY` | API key for each provider (configured in `api_key_env`) |
 
 ## CLI Flags

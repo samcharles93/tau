@@ -243,12 +243,19 @@ func collapseGoTestOutput(command, output string, succeeded bool) (string, bool)
 // saveFullOutput writes the complete, untruncated command output to a temp
 // file and returns its path.
 func saveFullOutput(output string) (string, error) {
-	f, err := os.CreateTemp("", "tau-shell-*.log")
+	return saveOutputFile("tau-shell-*.log", output)
+}
+
+// saveOutputFile writes content to a temp file whose name matches pattern, so
+// a truncated result can point the model at the full text instead of making it
+// re-run the call that produced it.
+func saveOutputFile(pattern, content string) (string, error) {
+	f, err := os.CreateTemp("", pattern)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
-	if _, err := f.WriteString(output); err != nil {
+	if _, err := f.WriteString(content); err != nil {
 		_ = os.Remove(f.Name())
 		return "", err
 	}

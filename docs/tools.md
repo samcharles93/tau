@@ -73,6 +73,14 @@ Registered via `RegisterBuiltins()` in `internal/agent/tools/builtin.go`:
 | `find`  | `find.go`  | Find files by glob pattern or list a directory                                     |
 | `docs`  | `docs.go`  | Search, read, or list tau's embedded documentation                                 |
 
+Two more tools are registered outside `RegisterBuiltins()`: `agent` (delegation, see [agents](agent.md)) and `codemode`
+(model-written JavaScript that calls the other tools, see [codemode](codemode.md)). Both are gated on config.
+
+The codemode tool is the one exception to the one-job rule above, on purpose: it is a composition primitive rather than
+another way to read a file. It runs scripts in `internal/codemode`, a leaf package with no tau imports, and routes every
+nested call back through the coordinator's `NestedCallPolicy` (`internal/agent/coordinator_codemode.go`) so a call made
+from a script passes the same permission filter and plugin hooks as one the model made directly.
+
 The set is deliberately small: each tool has one clear job and no two tools overlap, so models pick the right one
 without deliberating. Session analysis showed that redundant tools (`patch`, `glob`, `ls`, split doc tools) went unused
 or pushed models to shell out instead.

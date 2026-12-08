@@ -1,0 +1,315 @@
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/samcharles93/tau/internal/codemode"
+)
+
+// CodemodeDetails is carried in Result.Details by the codemode tool, so a
+// frontend can show the script, what it called and how long each call took
+// without re-reading the transcript.
+type CodemodeDetails struct {
+	Script     string         `json:"script"`
+	Calls      []CodemodeCall `json:"calls,omitempty"`
+	Output     int            `json:"output_items,omitempty"`
+	DurationMs int64          `json:"duration_ms"`
+	Truncated  bool           `json:"truncated,omitempty"`
+}
+
+// CodemodeCall is one nested tool call a script made.
+type CodemodeCall struct {
+	Name       string `json:"name"`
+	Status     string `json:"status"`
+	DurationMs int64  `json:"duration_ms"`
+	Error      string `json:"error,omitempty"`
+}
+
+// NestedCallPolicy is how the codemode tool reaches a tool the current turn is
+// allowed to use. The coordinator supplies it, so a call made from a script
+// passes the same permission filter and plugin hooks as a call made by the
+// model, instead of becoming a second unguarded path into the registry.
+type NestedCallPolicy interface {
+	// Call runs one tool. A returned error is thrown into the script as an
+	// Error with the same message; the returned value must be JSON
+	// serialisable.
+	Call(ctx context.Context, name string, args json.RawMessage) (any, error)
+}
+
+// CodemodePolicyFactory builds the policy for one session's executions. The
+// coordinator owns the permission filter, so it supplies the policy rather
+// than the tool holding a registry it would bypass everything with.
+type CodemodePolicyFactory func(sessionID string) NestedCallPolicy
+
+// CodemodeConfig configures the codemode tool. Every field is resolved from
+// tau's config; nothing here has a hidden literal default.
+type CodemodeConfig struct {
+	// Enabled registers the tool. A disabled codemode is absent from the
+	// model's tool list entirely.
+	Enabled bool
+	// Timeout is the per-script deadline, including time in tools.
+	Timeout time.Duration
+	// MaxOutputTokens caps the model-facing output of one call.
+	MaxOutputTokens int
+	// InlineBudgetTokens caps the declarations embedded in the description.
+	InlineBudgetTokens int
+	// MaxToolCalls caps nested calls per script.
+	MaxToolCalls int
+	// MaxConcurrency caps in-flight nested calls per script.
+	MaxConcurrency int
+	// DenyTools names tools a script may not call.
+	DenyTools []string
+	// DeclareTools names tools that stay declared in the description even
+	// though they would otherwise be left out (plugin tools, or tools the
+	// inline budget would drop).
+	DeclareTools []string
+}
+
+// codemodePluginToolPrefix marks the source of a plugin-registered tool. Plugin
+// tools stay out of the modelled declarations: there can be dozens of them and
+// they come and go with each MCP server, while searchTools() finds the ones a
+// script needs.
+const codemodePluginToolPrefix = "plugin:"
+
+// codemodeIntro introduces the tool in its description, including when not to
+// use it: a model that scripts one trivial call pays more than it saves.
+const codemodeIntro = `Run JavaScript that calls tools. Nested calls never enter the conversation: only the script's output and return value do, so filter large results in the script instead of reading them.
+
+The script is an async function body: await works, return works. Output with text(value) or return; use console.log for diagnostics. Call a tool as await tools.<name>(args). A failed call rejects with an Error, so Promise.allSettled keeps the successes.
+
+Use it when a task means many calls whose results you can summarise (reading several files, grepping several patterns, checking a list one item at a time), or when one call's output is too large to read and only part of it matters. Don't use it for a single simple call, and don't call anything inside a script that needs the user to confirm mid-way: the user can't see nested calls while the script runs.`
+
+// RegisterCodemodeTool registers the codemode scripting tool. It is a no-op
+// when the config leaves it disabled, so call sites don't need to branch.
+func RegisterCodemodeTool(reg *Registry, cfg CodemodeConfig, factory CodemodePolicyFactory) error {
+	if !cfg.Enabled {
+		return nil
+	}
+	if factory == nil {
+		return errors.New("codemode: a nested call policy factory is required")
+	}
+
+	tool := newCodemodeTool(reg, cfg, factory)
+	return reg.Register(tool)
+}
+
+// codemodeDescription builds the tool description: the intro, the declarations
+// rendered from the tools registered right now, and where to find the rest.
+func codemodeDescription(reg *Registry, cfg CodemodeConfig) string {
+	declarations, dropped := codemode.RenderDeclarations(codemodeDeclaredTools(reg, cfg), cfg.InlineBudgetTokens)
+
+	description := codemodeIntro + "\n\n" + declarations
+	if dropped > 0 {
+		description += fmt.Sprintf("\n\n%d further declared tools are left out for space; searchTools() lists them.", dropped)
+	}
+	return description + "\n\nPlugin and MCP tools are not listed here or above; find them with searchTools(query) or ALL_TOOLS."
+}
+
+// newCodemodeTool assembles the tool around the sandbox it runs scripts in.
+func newCodemodeTool(reg *Registry, cfg CodemodeConfig, factory CodemodePolicyFactory) Tool {
+	description := codemodeDescription(reg, cfg)
+
+	sandbox := codemode.New(nil, codemode.Config{
+		Timeout:        cfg.Timeout,
+		MaxCalls:       cfg.MaxToolCalls,
+		MaxConcurrency: cfg.MaxConcurrency,
+	})
+	stores := &codemodeStores{values: make(map[string]map[string]json.RawMessage)}
+	denied := make(map[string]bool, len(cfg.DenyTools))
+	for _, name := range cfg.DenyTools {
+		denied[name] = true
+	}
+
+	exec := func(ctx context.Context, params json.RawMessage, ui UIBridge) (Result, error) {
+		var args struct {
+			Code string `json:"code"`
+		}
+		if err := json.Unmarshal(params, &args); err != nil {
+			//nolint:nilerr // folded into the in-band rejection so the model sees a retryable message
+			return Result{Content: "codemode call failed: invalid parameters: " + err.Error(), IsError: true, ErrorKind: "invalid_params"}, nil
+		}
+		if strings.TrimSpace(args.Code) == "" {
+			return Result{Content: "codemode call failed: code is required", IsError: true, ErrorKind: "invalid_params"}, nil
+		}
+
+		sessionID := ""
+		if ui != nil {
+			sessionID = ui.SessionID()
+		}
+		policy := factory(sessionID)
+
+		// The callable set is rebuilt per call so plugin tools that arrived or
+		// left since the last turn are reachable, and denied tools aren't.
+		sandbox.SetTools(codemodeCallableTools(reg, policy, denied))
+
+		res, err := sandbox.Execute(ctx, args.Code, codemode.ExecOptions{
+			Store:           stores.get(sessionID),
+			MaxOutputTokens: cfg.MaxOutputTokens,
+		})
+		if err != nil {
+			// A malformed or oversized script is the model's problem to fix, so
+			// it comes back as a tool error rather than a Go error.
+			//nolint:nilerr // folded into the in-band rejection so the model sees a retryable message
+			return Result{Content: "codemode call failed: " + err.Error(), IsError: true, ErrorKind: "invalid_params"}, nil
+		}
+		if res.StoreWrites != nil {
+			stores.apply(sessionID, res.StoreWrites)
+		}
+
+		content, truncated := res.Format(cfg.MaxOutputTokens)
+		if truncated {
+			// Same contract as shell: the model sees the start and end, and the
+			// full text is on disk for it to grep or read if the middle mattered.
+			if path, saveErr := saveOutputFile("tau-codemode-*.log", res.Render()); saveErr == nil {
+				content += "\n[full script output saved to: " + path + "]"
+			}
+		}
+		out := Result{
+			Content:      content,
+			Details:      codemodeDetails(args.Code, res, truncated),
+			IsError:      !res.OK,
+			Truncated:    truncated,
+			MetricLabels: map[string]string{"codemode_calls": strconv.Itoa(len(res.Calls))},
+		}
+		if !res.OK && res.Error != nil {
+			out.ErrorKind = "codemode_" + string(res.Error.Kind)
+		}
+		return out, nil
+	}
+
+	return Tool{
+		Schema: Schema{
+			Name:        "codemode",
+			Description: description,
+			Parameters: json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"code": {
+						"type": "string",
+						"description": "JavaScript to run. The body of an async function: await and return both work. Optional first line: // @options: {\"max_output_tokens\": 2000, \"timeout_ms\": 60000}"
+					}
+				},
+				"required": ["code"]
+			}`),
+		},
+		Source:  "builtin",
+		Execute: exec,
+	}
+}
+
+// codemodeDeclaredTools returns the tools whose declarations belong in the
+// description: built-ins, minus denied ones, plus anything the config forces in.
+func codemodeDeclaredTools(reg *Registry, cfg CodemodeConfig) []codemode.ToolSpec {
+	keep := make(map[string]bool, len(cfg.DeclareTools))
+	for _, name := range cfg.DeclareTools {
+		keep[name] = true
+	}
+	denied := make(map[string]bool, len(cfg.DenyTools))
+	for _, name := range cfg.DenyTools {
+		denied[name] = true
+	}
+
+	var specs []codemode.ToolSpec
+	for _, tool := range reg.All() {
+		name := tool.Schema.Name
+		if name == "codemode" || denied[name] {
+			continue
+		}
+		if strings.HasPrefix(tool.Source, codemodePluginToolPrefix) && !keep[name] {
+			continue
+		}
+		specs = append(specs, codemodeSpec(tool, nil))
+	}
+	return specs
+}
+
+// codemodeCallableTools returns every tool a script may call, routed through
+// the policy so the coordinator keeps deciding what is allowed.
+func codemodeCallableTools(reg *Registry, policy NestedCallPolicy, denied map[string]bool) []codemode.ToolSpec {
+	var specs []codemode.ToolSpec
+	for _, tool := range reg.All() {
+		name := tool.Schema.Name
+		if denied[name] || policy == nil {
+			continue
+		}
+		specs = append(specs, codemodeSpec(tool, policy))
+	}
+	return specs
+}
+
+// codemodeSpec converts a registered tool into a sandbox tool. A nil policy
+// leaves it uncallable, which is what the declaration-only set needs.
+func codemodeSpec(tool Tool, policy NestedCallPolicy) codemode.ToolSpec {
+	spec := codemode.ToolSpec{
+		Name:         tool.Schema.Name,
+		Description:  tool.Schema.Description,
+		InputSchema:  tool.Schema.Parameters,
+		OutputSchema: json.RawMessage(`{"type":"string"}`),
+	}
+	if policy == nil {
+		spec.Execute = func(context.Context, json.RawMessage) (any, error) {
+			return nil, errors.New("codemode: tool is not callable")
+		}
+		return spec
+	}
+	spec.Execute = func(ctx context.Context, args json.RawMessage) (any, error) {
+		return policy.Call(ctx, tool.Schema.Name, args)
+	}
+	return spec
+}
+
+// codemodeDetails summarises an execution for the frontend.
+func codemodeDetails(script string, res codemode.Result, truncated bool) CodemodeDetails {
+	details := CodemodeDetails{
+		Script:     script,
+		Output:     len(res.Output),
+		DurationMs: res.Duration.Milliseconds(),
+		Truncated:  truncated,
+	}
+	for _, call := range res.Calls {
+		details.Calls = append(details.Calls, CodemodeCall{
+			Name:       call.Name,
+			Status:     string(call.Status),
+			DurationMs: call.Duration.Milliseconds(),
+			Error:      call.Error,
+		})
+	}
+	return details
+}
+
+// codemodeStores keeps one store map per session. It is in memory only: a
+// restarted session starts with an empty store (persistence is a follow-up).
+type codemodeStores struct {
+	mu     sync.Mutex
+	values map[string]map[string]json.RawMessage
+}
+
+func (s *codemodeStores) get(sessionID string) map[string]json.RawMessage {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.values[sessionID]
+}
+
+// apply merges a successful script's writes into its session's store.
+func (s *codemodeStores) apply(sessionID string, writes *codemode.StoreWrites) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	values, ok := s.values[sessionID]
+	if !ok {
+		values = make(map[string]json.RawMessage)
+		s.values[sessionID] = values
+	}
+	for key, value := range writes.Set {
+		values[key] = value
+	}
+	for _, key := range writes.Delete {
+		delete(values, key)
+	}
+}
