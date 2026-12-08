@@ -1,5 +1,7 @@
 package chat
 
+import "maps"
+
 // CompletionResult holds the final state of a streamed chat completion.
 type CompletionResult struct {
 	FinishReason     string
@@ -40,9 +42,7 @@ func CloneChatSessionState(state *ChatSessionState) ChatSessionState {
 	}
 	if state.PromptParts != nil {
 		clone.PromptParts = make(map[string]int, len(state.PromptParts))
-		for k, v := range state.PromptParts {
-			clone.PromptParts[k] = v
-		}
+		maps.Copy(clone.PromptParts, state.PromptParts)
 	}
 	return clone
 }
