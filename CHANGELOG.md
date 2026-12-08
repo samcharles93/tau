@@ -1,5 +1,39 @@
 # Changelog
 
+## [0.40.0](https://github.com/samcharles93/tau/compare/v0.39.0...v0.40.0) (2026-12-08)
+
+
+### Features
+
+* **settings:** add config persistence, domain contract, and app controller ([a3e0594](https://github.com/samcharles93/tau/commit/a3e0594971ac2e057e767742cb061c7665965263))
+* **settings:** add message mode, default reasoning effort, and reasoning mode label ([3cf76db](https://github.com/samcharles93/tau/commit/3cf76dbf90c50b44936c7b03a8f1c58a471c6a48))
+* **tui2:** add anchored input mode popover and clickable status bar model picker ([59c6949](https://github.com/samcharles93/tau/commit/59c6949066219bee72a1c35899560227fc220a4e))
+* **tui2:** add eased motion, status shimmer, modal scrim, and context meter ([10ab299](https://github.com/samcharles93/tau/commit/10ab29920f0fa5d51ae82d2a581afca19cac5986))
+* **tui2:** add interactive /settings overlay ([b529fff](https://github.com/samcharles93/tau/commit/b529fff2409da105d2e0ede68fa7646beab90538))
+* **tui2:** hydrate tool results on resume, add message mode, default effort, and /config shortcut ([a336ace](https://github.com/samcharles93/tau/commit/a336aced28418e0e41b80faea6193d698034eea9))
+* **tui2:** wire context window, overlay wheel/click, and micro-interactions ([1dfe817](https://github.com/samcharles93/tau/commit/1dfe817d5baff1e35494cc5f6ac0e4c680c4bc66))
+* **tui:** wire startup message mode, default effort, and config check session ID ([1512f33](https://github.com/samcharles93/tau/commit/1512f33d4a014373f58f18986c0ae90aed92e931))
+
+
+### Bug Fixes
+
+* **agent:** address session autopsy bugs across store, grep, codemode, plugins, and docs ([1e45c1b](https://github.com/samcharles93/tau/commit/1e45c1b843b154146c25e558b4dbb14718efaaae))
+* **agent:** unify cumulative usage/cost accounting and idle /context tool schemas ([ad53bdf](https://github.com/samcharles93/tau/commit/ad53bdffe093600554f44521a76469ed10c76650))
+* **tui2:** populate Glamour structural tokens in tauGlamourConfig ([8cf9a93](https://github.com/samcharles93/tau/commit/8cf9a9381b843d0ec7572ed982dfd778da5d5126))
+* **tui2:** render input mode placeholder inline to prevent height jump ([cacf177](https://github.com/samcharles93/tau/commit/cacf1773c104d8c19d8bb7e41d47f4412d4ddd7b))
+* **tui2:** wrap settings descriptions and tighten setting copy ([ce2ffa5](https://github.com/samcharles93/tau/commit/ce2ffa58336999391a6a184fa87412d3ad94025d))
+
+
+### Performance Improvements
+
+* **agent:** trim skill index, fix config schema defaults, and cut tool overhead ([e79a9e3](https://github.com/samcharles93/tau/commit/e79a9e3dc659488419a2eccada965c6364250716))
+* **prompt:** slim AGENTS.md, cap context files, and drop duplicate tool list ([2231f7b](https://github.com/samcharles93/tau/commit/2231f7b25045575c8b035d97287f7503a2d4077e))
+
+
+### Code Refactoring
+
+* **tui2:** unify layout grid, tool rendering, and shell prompt mode ([ef5c293](https://github.com/samcharles93/tau/commit/ef5c2933e43f2f861d7923935fe1c1cf3404cb64))
+
 ## [0.39.0](https://github.com/samcharles93/tau/compare/v0.38.0...v0.39.0) (2026-12-08)
 
 
