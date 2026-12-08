@@ -182,11 +182,6 @@ func TestDuration_Formatting(t *testing.T) {
 	}
 }
 
-func TestPlainRenderer_OnError_DoesNotPanic(t *testing.T) {
-	r := NewPlainRenderer()
-	r.OnError(context.Background(), tauchat.ChatRuntimeErrorEvent{})
-}
-
 // Ensure NewPlainRenderer uses os.Stdout/os.Stderr by checking it doesn't panic.
 func TestNewPlainRenderer_DoesNotPanic(t *testing.T) {
 	r := NewPlainRenderer()

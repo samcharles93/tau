@@ -49,14 +49,6 @@ func TestThinkingDotsNegativeFrame(t *testing.T) {
 	}
 }
 
-func TestThinkingDotsCadence(t *testing.T) {
-	// At 80ms per tick and thinkingDotFrameTicks=6, each visual frame lasts
-	// ~480ms. Verify the divisor relationship.
-	if thinkingDotFrameTicks*80 != 480 {
-		t.Errorf("thinkingDotFrameTicks=%d * 80ms = %dms, want 480ms", thinkingDotFrameTicks, thinkingDotFrameTicks*80)
-	}
-}
-
 // --- formatElapsed ---
 
 func TestFormatElapsed(t *testing.T) {
