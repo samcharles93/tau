@@ -259,6 +259,17 @@ func codemodeWarnings(cfg CodemodeConfig) []ConfigIssue {
 	if cfg.AdmissionWait < 0 {
 		warn("codemode.admission_wait is negative; the default applies")
 	}
+	codemodeEnvWarnings(warn)
+	if slices.Contains(cfg.DenyTools, "") {
+		warn("codemode.deny_tools contains an empty entry")
+	}
+	if cfg.IsOnly() && len(cfg.KeepDeclared) == 0 {
+		warn("codemode.mode is %q with codemode.keep_declared empty; the model will only see the codemode tool", CodemodeModeOnly)
+	}
+	return issues
+}
+
+func codemodeEnvWarnings(warn func(string, ...any)) {
 	if raw := strings.TrimSpace(os.Getenv("TAU_CODEMODE_MAX_WORKERS")); raw != "" {
 		if n, err := strconv.Atoi(raw); err != nil || n <= 0 {
 			warn("TAU_CODEMODE_MAX_WORKERS %q is not a positive integer; ignored", raw)
@@ -267,11 +278,4 @@ func codemodeWarnings(cfg CodemodeConfig) []ConfigIssue {
 	if strings.TrimSpace(os.Getenv("AI_SDK_CODEMODE_MAX_WORKERS")) != "" {
 		warn("AI_SDK_CODEMODE_MAX_WORKERS is set and overrides codemode.max_scripts and TAU_CODEMODE_MAX_WORKERS in the sandbox; prefer TAU_CODEMODE_MAX_WORKERS")
 	}
-	if slices.Contains(cfg.DenyTools, "") {
-		warn("codemode.deny_tools contains an empty entry")
-	}
-	if cfg.IsOnly() && len(cfg.KeepDeclared) == 0 {
-		warn("codemode.mode is %q with codemode.keep_declared empty; the model will only see the codemode tool", CodemodeModeOnly)
-	}
-	return issues
 }

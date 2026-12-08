@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"sync"
@@ -146,10 +147,9 @@ func codemodeDescription(reg *Registry, cfg CodemodeConfig) string {
 	return description + "\n\nPlugin and MCP tools are not listed here or above; find them with searchTools(query) or ALL_TOOLS."
 }
 
-// newCodemodeTool assembles the tool around the sandbox it runs scripts in.
-func newCodemodeTool(reg *Registry, cfg CodemodeConfig, factory CodemodePolicyFactory) Tool {
-	description := codemodeDescription(reg, cfg)
-
+// newCodemodeSandbox creates the sandbox with explicit host defaults visible at
+// the wiring site.
+func newCodemodeSandbox(cfg CodemodeConfig) *codemode.Sandbox {
 	memoryBytes := cfg.MemoryBytes
 	if memoryBytes <= 0 {
 		memoryBytes = codemode.DefaultMemoryBytes
@@ -162,7 +162,7 @@ func newCodemodeTool(reg *Registry, cfg CodemodeConfig, factory CodemodePolicyFa
 	if admissionWait <= 0 {
 		admissionWait = codemode.DefaultAdmissionWait
 	}
-	sandbox := codemode.New(nil, codemode.Config{
+	return codemode.New(nil, codemode.Config{
 		Timeout:        cfg.Timeout,
 		MaxCalls:       cfg.MaxToolCalls,
 		MaxConcurrency: cfg.MaxConcurrency,
@@ -170,6 +170,26 @@ func newCodemodeTool(reg *Registry, cfg CodemodeConfig, factory CodemodePolicyFa
 		Executions:     executions,
 		AdmissionWait:  admissionWait,
 	})
+}
+
+// codemodeExecuteError maps a sandbox transport error to an in-band tool result.
+func codemodeExecuteError(err error) Result {
+	if errors.Is(err, codemode.ErrNoCapacity) {
+		return Result{
+			Content:   "codemode call failed: another script is still running and no worker slot became free (" + err.Error() + ")",
+			IsError:   true,
+			ErrorKind: "codemode_no_capacity",
+		}
+	}
+	// A malformed or oversized script is the model's problem to fix, so it
+	// comes back as a tool error rather than a Go error.
+	return Result{Content: "codemode call failed: " + err.Error(), IsError: true, ErrorKind: "invalid_params"}
+}
+
+// newCodemodeTool assembles the tool around the sandbox it runs scripts in.
+func newCodemodeTool(reg *Registry, cfg CodemodeConfig, factory CodemodePolicyFactory) Tool {
+	description := codemodeDescription(reg, cfg)
+	sandbox := newCodemodeSandbox(cfg)
 	stores := &codemodeStores{values: make(map[string]map[string]json.RawMessage)}
 
 	exec := func(ctx context.Context, params json.RawMessage, ui UIBridge) (Result, error) {
@@ -200,18 +220,8 @@ func newCodemodeTool(reg *Registry, cfg CodemodeConfig, factory CodemodePolicyFa
 			OnCall:          codemodeProgress(ui),
 		})
 		if err != nil {
-			if errors.Is(err, codemode.ErrNoCapacity) {
-				//nolint:nilerr // folded into an in-band tool error so the model can retry once the other script finishes
-				return Result{
-					Content:   "codemode call failed: another script is still running and no worker slot became free (" + err.Error() + ")",
-					IsError:   true,
-					ErrorKind: "codemode_no_capacity",
-				}, nil
-			}
-			// A malformed or oversized script is the model's problem to fix, so
-			// it comes back as a tool error rather than a Go error.
-			//nolint:nilerr // folded into the in-band rejection so the model sees a retryable message
-			return Result{Content: "codemode call failed: " + err.Error(), IsError: true, ErrorKind: "invalid_params"}, nil
+			//nolint:nilerr // folded into an in-band tool error so the model sees a retryable message
+			return codemodeExecuteError(err), nil
 		}
 		if res.StoreWrites != nil {
 			stores.apply(sessionID, res.StoreWrites)
@@ -382,9 +392,7 @@ func (s *codemodeStores) apply(sessionID string, writes *codemode.StoreWrites) {
 		values = make(map[string]json.RawMessage)
 		s.values[sessionID] = values
 	}
-	for key, value := range writes.Set {
-		values[key] = value
-	}
+	maps.Copy(values, writes.Set)
 	for _, key := range writes.Delete {
 		delete(values, key)
 	}
