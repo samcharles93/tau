@@ -144,25 +144,7 @@ func makeGrepExecutor(cwd string, workspaceIndex GrepIndex, grants *PathGrants) 
 		defer cancel()
 
 		args := buildGrepArgs(p)
-		searchTargets := []string{searchPath}
-		searchBackend := "direct"
-		// The index is workspace-wide, so it can serve any search scoped at or
-		// below cwd once its candidates are narrowed to the requested subtree.
-		// Requiring searchPath == cwd meant subdirectory searches silently fell
-		// back to a full walk, which is why the index served only 5% of
-		// searches across analysed sessions.
-		if workspaceIndex != nil && isConfined(cwd, searchPath) {
-			if candidates, ok := workspaceIndex.Candidates(ctx, p.Pattern, p.Literal, p.CaseSensitive); ok {
-				if scoped := filterUnder(searchPath, candidates); len(scoped) > 0 {
-					searchTargets = scoped
-					searchBackend = "codesearch"
-				}
-				// An empty scoped set is NOT evidence of no matches: the index
-				// may simply be cold or stale for this subtree, so fall through
-				// to the authoritative direct walk rather than reporting "no
-				// matches found" from an empty candidate list.
-			}
-		}
+		searchTargets, searchBackend := indexedGrepTargets(ctx, workspaceIndex, cwd, searchPath, p)
 		args = append(args, searchTargets...)
 
 		limit := p.Limit
@@ -177,6 +159,31 @@ func makeGrepExecutor(cwd string, workspaceIndex GrepIndex, grants *PathGrants) 
 		}
 		return runGrepBinary(ctx, binary, p, args, searchPath, cwd, searchBackend, clamped, limit), nil
 	}
+}
+
+// indexedGrepTargets narrows a directory search under cwd to candidate files
+// from the workspace trigram index when available. Single-file searches skip
+// the index and run directly against searchPath.
+func indexedGrepTargets(ctx context.Context, workspaceIndex GrepIndex, cwd, searchPath string, p GrepParams) ([]string, string) {
+	direct := []string{searchPath}
+	if workspaceIndex == nil || !isConfined(cwd, searchPath) {
+		return direct, "direct"
+	}
+	info, err := os.Stat(searchPath)
+	if err != nil || !info.IsDir() {
+		return direct, "direct"
+	}
+	candidates, ok := workspaceIndex.Candidates(ctx, p.Pattern, p.Literal, p.CaseSensitive)
+	if !ok {
+		return direct, "direct"
+	}
+	// An empty scoped set is NOT evidence of no matches: the index may simply
+	// be cold or stale for this subtree, so fall through to the authoritative
+	// direct walk rather than reporting "no matches found".
+	if scoped := filterUnder(searchPath, candidates); len(scoped) > 0 {
+		return scoped, "codesearch"
+	}
+	return direct, "direct"
 }
 
 // fallbackGrepResult runs the pure-Go grep fallback when no ripgrep binary is

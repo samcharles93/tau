@@ -701,9 +701,11 @@ func buildCoordinator(ctx context.Context, cfg coordinatorConfig) (*agent.Coordi
 		pluginMgr.DispatchEvent(ctx, evt.Event, evt.SessionID, payload)
 	})
 
-	// Plugin hot reload: poll for sentinel file written by CLI install/uninstall.
+	// Plugin hot reload: clear any stale sentinel left before startup, then
+	// poll for sentinel files written by later CLI install/uninstall runs.
 	// Runs independently of the schedule tick so plugin changes are picked up
 	// even when TAU_SCHEDULE_INTERVAL is not set.
+	clearPluginSentinel(pluginSentinelPath())
 	go watchPluginSentinel(ctx, pluginMgr)
 
 	// Schedule ticks: if TAU_SCHEDULE_INTERVAL is set, publish a
@@ -926,6 +928,7 @@ func loadPluginExtensions(ctx context.Context, mgr *plugin.Manager, pub *eventbu
 		})
 		return
 	}
+	clearPluginSentinel(pluginSentinelPath())
 	if extCmds := mgr.ExtensionCommands(ctx); len(extCmds) > 0 {
 		pub.Publish(tauchat.ExtensionCommandsChangedEvent{
 			Commands:   extCmds,
@@ -941,13 +944,32 @@ func loadPluginExtensions(ctx context.Context, mgr *plugin.Manager, pub *eventbu
 	}
 }
 
+type pluginSentinelReloader interface {
+	ReloadExtensions(ctx context.Context, idle bool) (tauchat.ExtensionReloadResult, error)
+}
+
+func pluginSentinelPath() string {
+	return filepath.Join(tauconfig.Dir(), plugin.SentinelFile)
+}
+
+// clearPluginSentinel removes a stale plugin-change sentinel file if present.
+// Missing files are ignored; other removal errors are logged and non-fatal.
+func clearPluginSentinel(path string) {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		slog.Warn("failed to remove plugin sentinel", "path", path, "error", err)
+	}
+}
+
 // watchPluginSentinel polls for the plugin-install sentinel file and reloads
 // extensions when it appears, so plugin changes are picked up without a
 // restart even when TAU_SCHEDULE_INTERVAL is not set.
 func watchPluginSentinel(ctx context.Context, mgr *plugin.Manager) {
-	ticker := time.NewTicker(10 * time.Second)
+	watchPluginSentinelLoop(ctx, mgr, pluginSentinelPath(), 10*time.Second)
+}
+
+func watchPluginSentinelLoop(ctx context.Context, mgr pluginSentinelReloader, sentinelPath string, interval time.Duration) {
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
-	sentinelPath := filepath.Join(tauconfig.Dir(), plugin.SentinelFile)
 	for {
 		select {
 		case <-ctx.Done():
@@ -957,9 +979,7 @@ func watchPluginSentinel(ctx context.Context, mgr *plugin.Manager) {
 				if _, reloadErr := mgr.ReloadExtensions(ctx, false); reloadErr != nil {
 					slog.Warn("plugin reload failed", "error", reloadErr)
 				}
-				if err := os.Remove(sentinelPath); err != nil {
-					slog.Warn("failed to remove plugin sentinel", "error", err)
-				}
+				clearPluginSentinel(sentinelPath)
 			}
 		}
 	}

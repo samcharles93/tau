@@ -78,8 +78,77 @@ func TestCodemodeDescriptionDeclaresBuiltinsOnly(t *testing.T) {
 	if strings.Contains(tool.Schema.Description, "mcp__dev__search(args:") {
 		t.Fatalf("plugin tools should stay undeclared:\n%s", tool.Schema.Description)
 	}
-	if !strings.Contains(tool.Schema.Description, "searchTools") {
-		t.Fatalf("description should point at searchTools for undeclared tools:\n%s", tool.Schema.Description)
+	if !strings.Contains(tool.Schema.Description, "1 plugin/MCP tool is not listed above") {
+		t.Fatalf("description should report exact hidden plugin/MCP count:\n%s", tool.Schema.Description)
+	}
+	if !strings.Contains(tool.Schema.Description, "JS sandbox globals searchTools(query) and describeTool(name) (not entries in ALL_TOOLS)") {
+		t.Fatalf("description should clarify searchTools/describeTool are JS sandbox globals:\n%s", tool.Schema.Description)
+	}
+}
+
+func TestCodemodeDescriptionOmitsTrailerWithoutHiddenPluginTools(t *testing.T) {
+	reg := NewRegistry()
+	if err := reg.Register(Tool{
+		Schema: Schema{
+			Name:        "read",
+			Description: "Read a file",
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}}}`),
+		},
+		Source: "builtin",
+		Execute: func(context.Context, json.RawMessage, UIBridge) (Result, error) {
+			return Result{Content: "ok"}, nil
+		},
+	}); err != nil {
+		t.Fatalf("register read: %v", err)
+	}
+
+	tool := newCodemodeTool(reg, CodemodeConfig{Enabled: true, InlineBudgetTokens: 4000}, func(string) NestedCallPolicy {
+		return &stubPolicy{}
+	})
+	if strings.Contains(tool.Schema.Description, "plugin/MCP") || strings.Contains(tool.Schema.Description, "searchTools") {
+		t.Fatalf("description must omit hidden plugin trailer when 0 hidden plugin tools exist:\n%s", tool.Schema.Description)
+	}
+}
+
+func TestCodemodeDescriptionHiddenPluginCountRespectsDeclareAndDeny(t *testing.T) {
+	// Declaring the only plugin tool removes it from the hidden count.
+	declaredTool := newTestCodemodeTool(t, CodemodeConfig{
+		InlineBudgetTokens: 4000,
+		DeclareTools:       []string{"mcp__dev__search"},
+	}, &stubPolicy{})
+	if strings.Contains(declaredTool.Schema.Description, "plugin/MCP") {
+		t.Fatalf("explicitly declared plugin tool must not trigger hidden trailer:\n%s", declaredTool.Schema.Description)
+	}
+
+	// Denying the only plugin tool also leaves 0 reachable hidden plugin tools.
+	deniedTool := newTestCodemodeTool(t, CodemodeConfig{
+		InlineBudgetTokens: 4000,
+		DenyTools:          []string{"mcp__dev__search"},
+	}, &stubPolicy{})
+	if strings.Contains(deniedTool.Schema.Description, "plugin/MCP") {
+		t.Fatalf("denied plugin tool must not trigger hidden trailer:\n%s", deniedTool.Schema.Description)
+	}
+
+	// Multiple hidden plugin tools use plural wording with the exact count.
+	reg := codemodeTestRegistry(t)
+	if err := reg.Register(Tool{
+		Schema: Schema{
+			Name:        "mcp__dev__lookup",
+			Description: "Lookup symbol",
+			Parameters:  json.RawMessage(`{"type":"object"}`),
+		},
+		Source: "plugin:mcp",
+		Execute: func(context.Context, json.RawMessage, UIBridge) (Result, error) {
+			return Result{Content: "ok"}, nil
+		},
+	}); err != nil {
+		t.Fatalf("register second plugin tool: %v", err)
+	}
+	pluralTool := newCodemodeTool(reg, CodemodeConfig{Enabled: true, InlineBudgetTokens: 4000}, func(string) NestedCallPolicy {
+		return &stubPolicy{}
+	})
+	if !strings.Contains(pluralTool.Schema.Description, "2 plugin/MCP tools are not listed above") {
+		t.Fatalf("expected plural count in trailer:\n%s", pluralTool.Schema.Description)
 	}
 }
 
@@ -134,8 +203,16 @@ func TestCodemodeCompactDescriptionListsCallableTools(t *testing.T) {
 	if strings.Contains(desc, "declare const tools:") {
 		t.Fatalf("compact description must not embed full TypeScript declarations:\n%s", desc)
 	}
-	if !strings.Contains(desc, "searchTools") {
-		t.Fatalf("compact description should reference searchTools:\n%s", desc)
+	if strings.Contains(desc, "plugin/MCP") || strings.Contains(desc, "searchTools") {
+		t.Fatalf("compact description must omit plugin/MCP trailer when 0 hidden tools exist:\n%s", desc)
+	}
+
+	withHidden := CodemodeCompactDescription([]string{"read", "shell"}, 2)
+	if !strings.Contains(withHidden, "2 plugin/MCP tools are not listed above") {
+		t.Fatalf("compact description should report hidden count when >0:\n%s", withHidden)
+	}
+	if !strings.Contains(withHidden, "JS sandbox globals searchTools(query) and describeTool(name) (not entries in ALL_TOOLS)") {
+		t.Fatalf("compact description should clarify searchTools/describeTool are JS sandbox globals:\n%s", withHidden)
 	}
 }
 

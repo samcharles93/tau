@@ -119,13 +119,29 @@ const codemodeIntro = `Run an async JavaScript body that calls tools via await t
 
 Use for multi-call batches you can filter or summarise, or oversized outputs. Skip for a single simple call or anything needing interactive user confirmation.`
 
-const codemodeTrailer = "\n\nPlugin and MCP tools are not listed above; find them with searchTools(query), describeTool(name), or ALL_TOOLS."
+// codemodeHiddenToolsTrailer returns a trailer describing how to discover
+// hidden plugin and MCP tools inside a codemode script, or "" when no hidden
+// plugin/MCP tools are reachable.
+func codemodeHiddenToolsTrailer(hiddenCount int) string {
+	if hiddenCount <= 0 {
+		return ""
+	}
+	noun := "tools are"
+	if hiddenCount == 1 {
+		noun = "tool is"
+	}
+	return fmt.Sprintf(
+		"\n\n%d plugin/MCP %s not listed above. Inside a codemode script, call the JS sandbox globals searchTools(query) and describeTool(name) (not entries in ALL_TOOLS), or inspect ALL_TOOLS.",
+		hiddenCount, noun,
+	)
+}
 
 // CodemodeCompactDescription builds a compact codemode tool description for
 // exposure modes where the model already receives full JSON schemas for direct
 // tools alongside codemode. Instead of repeating TypeScript declarations for
-// every direct tool, it lists the callable tool names.
-func CodemodeCompactDescription(callableTools []string) string {
+// every direct tool, it lists the callable tool names. An optional hidden
+// plugin/MCP tool count appends the discovery trailer only when greater than 0.
+func CodemodeCompactDescription(callableTools []string, hiddenPluginCount ...int) string {
 	var b strings.Builder
 	b.WriteString(codemodeIntro)
 	if len(callableTools) > 0 {
@@ -133,7 +149,13 @@ func CodemodeCompactDescription(callableTools []string) string {
 		b.WriteString(strings.Join(callableTools, ", "))
 		b.WriteString(".")
 	}
-	b.WriteString(codemodeTrailer)
+	hidden := 0
+	for _, n := range hiddenPluginCount {
+		if n > 0 {
+			hidden += n
+		}
+	}
+	b.WriteString(codemodeHiddenToolsTrailer(hidden))
 	return b.String()
 }
 
@@ -152,15 +174,17 @@ func RegisterCodemodeTool(reg *Registry, cfg CodemodeConfig, factory CodemodePol
 }
 
 // codemodeDescription builds the tool description: the intro, the declarations
-// rendered from the tools registered right now, and where to find the rest.
+// rendered from the tools registered right now, and a discovery trailer when
+// undeclared plugin/MCP tools are reachable.
 func codemodeDescription(reg *Registry, cfg CodemodeConfig) string {
-	declarations, dropped := codemode.RenderDeclarations(codemodeDeclaredTools(reg, cfg), cfg.InlineBudgetTokens)
+	declared, hiddenPlugins := codemodePartitionTools(reg, cfg)
+	declarations, dropped := codemode.RenderDeclarations(declared, cfg.InlineBudgetTokens)
 
 	description := codemodeIntro + "\n\n" + declarations
 	if dropped > 0 {
-		description += fmt.Sprintf("\n\n%d further declared tools are left out for space; searchTools() lists them.", dropped)
+		description += fmt.Sprintf("\n\n%d further declared tools are left out for space; call the JS sandbox global searchTools() to list them.", dropped)
 	}
-	return description + codemodeTrailer
+	return description + codemodeHiddenToolsTrailer(hiddenPlugins)
 }
 
 // newCodemodeSandbox creates the sandbox with explicit host defaults visible at
@@ -284,9 +308,10 @@ func newCodemodeTool(reg *Registry, cfg CodemodeConfig, factory CodemodePolicyFa
 	}
 }
 
-// codemodeDeclaredTools returns the tools whose declarations belong in the
-// description: built-ins, minus denied ones, plus anything the config forces in.
-func codemodeDeclaredTools(reg *Registry, cfg CodemodeConfig) []codemode.ToolSpec {
+// codemodePartitionTools splits registered tools into the specs rendered inline
+// in the codemode description and the count of hidden plugin/MCP tools that
+// remain reachable inside a codemode script.
+func codemodePartitionTools(reg *Registry, cfg CodemodeConfig) (declared []codemode.ToolSpec, hiddenPlugins int) {
 	keep := make(map[string]bool, len(cfg.DeclareTools))
 	for _, name := range cfg.DeclareTools {
 		keep[name] = true
@@ -296,18 +321,18 @@ func codemodeDeclaredTools(reg *Registry, cfg CodemodeConfig) []codemode.ToolSpe
 		denied[name] = true
 	}
 
-	var specs []codemode.ToolSpec
 	for _, tool := range reg.All() {
 		name := tool.Schema.Name
 		if name == "codemode" || denied[name] {
 			continue
 		}
 		if strings.HasPrefix(tool.Source, codemodePluginToolPrefix) && !keep[name] {
+			hiddenPlugins++
 			continue
 		}
-		specs = append(specs, codemodeDeclaredSpec(tool))
+		declared = append(declared, codemodeDeclaredSpec(tool))
 	}
-	return specs
+	return declared, hiddenPlugins
 }
 
 // codemodeDeclaredSpec converts a tool into a compact declaration-only spec

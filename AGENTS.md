@@ -130,5 +130,5 @@ Read these on demand (or query them with the `docs` tool) instead of duplicating
 - [docs/architecture.md](docs/architecture.md) - High-level architecture and subsystem index
 - [docs/agent.md](docs/agent.md), [docs/tools.md](docs/tools.md), [docs/codemode.md](docs/codemode.md) - Agent loop, built-in tools, codemode
 - [docs/chat-types.md](docs/chat-types.md), [docs/eventbus.md](docs/eventbus.md), [docs/specs/agents/03-wire-protocol.md](docs/specs/agents/03-wire-protocol.md) - Chat types, event bus, wire protocol
-- [docs/providers.md](docs/providers.md), [docs/configuration.md](docs/configuration.md), [docs/sessions.md](docs/sessions.md) - Providers, configuration, sessions
+- [docs/providers.md](docs/providers.md), [docs/ai-sdk.md](docs/ai-sdk.md), [docs/configuration.md](docs/configuration.md), [docs/sessions.md](docs/sessions.md) - Providers, AI SDK integration, configuration, sessions
 - [docs/plugins.md](docs/plugins.md), [docs/skills.md](docs/skills.md), [docs/commands.md](docs/commands.md), [docs/tui.md](docs/tui.md) - Plugins, skills, commands, TUI

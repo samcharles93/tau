@@ -994,26 +994,63 @@ func formatTime(t time.Time) string {
 // maxTitleRunes caps the derived session title length.
 const maxTitleRunes = 80
 
+// bashHistoryPrefix, bashHistoryInfix, and bashHistorySuffix delimit the
+// synthetic user message format persisted for inline "!" bash commands:
+// "Ran `<cmd>`\n\n```\n<output>\n```" (matching parseBashHistoryMessage).
+const (
+	bashHistoryPrefix = "Ran `"
+	bashHistoryInfix  = "`\n\n```\n"
+	bashHistorySuffix = "\n```"
+)
+
+func isBashHistoryMessage(content string) bool {
+	rest, ok := strings.CutPrefix(content, bashHistoryPrefix)
+	if !ok {
+		return false
+	}
+	_, body, ok := strings.Cut(rest, bashHistoryInfix)
+	if !ok {
+		return false
+	}
+	_, ok = strings.CutSuffix(body, bashHistorySuffix)
+	return ok
+}
+
+func formatSessionTitle(content string) string {
+	title := strings.Join(strings.Fields(content), " ")
+	if title == "" {
+		return ""
+	}
+	runes := []rune(title)
+	if len(runes) > maxTitleRunes {
+		title = strings.TrimSpace(string(runes[:maxTitleRunes])) + "…"
+	}
+	return title
+}
+
 // sessionTitle derives a human-meaningful title from the session's first
-// user message: whitespace-collapsed (so the first line and any wrap survive)
-// and truncated to maxTitleRunes runes. Returns "" when there is no user
+// non-bash user message: whitespace-collapsed (so the first line and any wrap
+// survive) and truncated to maxTitleRunes runes. Inline "!" bash messages are
+// skipped whenever a regular user prompt exists, and used as a fallback only
+// when no regular user message is present. Returns "" when there is no user
 // message yet.
 func sessionTitle(messages []chat.ChatMessage) string {
+	fallback := ""
 	for _, m := range messages {
 		if m.Role != chat.ChatRoleUser {
 			continue
 		}
-		title := strings.Join(strings.Fields(m.Content), " ")
-		if title == "" {
+		if isBashHistoryMessage(m.Content) {
+			if fallback == "" {
+				fallback = formatSessionTitle(m.Content)
+			}
 			continue
 		}
-		runes := []rune(title)
-		if len(runes) > maxTitleRunes {
-			title = strings.TrimSpace(string(runes[:maxTitleRunes])) + "…"
+		if title := formatSessionTitle(m.Content); title != "" {
+			return title
 		}
-		return title
 	}
-	return ""
+	return fallback
 }
 
 func encodeToolCalls(calls []chat.ChatToolCall) string {

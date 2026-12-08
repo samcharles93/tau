@@ -65,15 +65,35 @@ func (c *Coordinator) handleConfigCheck(_ context.Context, cmd chat.ConfigCheckC
 		OccurredAt: now,
 	})
 
+	sessionID := cmd.SessionID
+	if sessionID == "" {
+		sessionID = c.activeSessionID()
+	}
+
 	c.emitMetrics(chat.MetricEvent{
-		Category: chat.MetricCategorySession,
-		Name:     "config.checked",
-		Value:    float64(len(issues)),
-		Unit:     "issues",
+		Category:  chat.MetricCategorySession,
+		Name:      "config.checked",
+		SessionID: sessionID,
+		Value:     float64(len(issues)),
+		Unit:      "issues",
 		Labels: map[string]string{
 			"valid":    fmt.Sprintf("%t", valid),
 			"errors":   fmt.Sprintf("%d", errCount),
 			"warnings": fmt.Sprintf("%d", warnCount),
 		},
 	})
+}
+
+// activeSessionID returns the sole active session's ID when exactly one
+// session is open, or "" otherwise.
+func (c *Coordinator) activeSessionID() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.sessions) != 1 {
+		return ""
+	}
+	for id := range c.sessions {
+		return id
+	}
+	return ""
 }

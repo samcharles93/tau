@@ -610,6 +610,7 @@ func (SummarizeSessionCommand) IsChatCommand() {}
 // the CLI). Unlike load-time validation, which stops at the first error,
 // the report lists every issue found.
 type ConfigCheckCommand struct {
+	SessionID   string    `json:"session_id,omitempty"`
 	RequestedAt time.Time `json:"requested_at"`
 }
 

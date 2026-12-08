@@ -798,3 +798,60 @@ func TestSQLiteStore_CachedCostFallback(t *testing.T) {
 	require.NoError(t, err)
 	assert.InDelta(t, 0.00514788, sum.Cost, 1e-9)
 }
+
+func TestSessionTitleSkipsInlineBashHistoryMessages(t *testing.T) {
+	cases := []struct {
+		name     string
+		messages []chat.ChatMessage
+		want     string
+	}{
+		{
+			name: "skips leading inline bash messages for first regular prompt",
+			messages: []chat.ChatMessage{
+				{Role: chat.ChatRoleUser, Content: "Ran `gs`\n\n```\nGPL Ghostscript 10.08.0\n```"},
+				{Role: chat.ChatRoleUser, Content: "Ran `git status`\n\n```\nOn branch main\n```"},
+				{Role: chat.ChatRoleUser, Content: "What can you tell me about ai-sdk?"},
+			},
+			want: "What can you tell me about ai-sdk?",
+		},
+		{
+			name: "falls back to first inline bash message when no regular user prompt exists",
+			messages: []chat.ChatMessage{
+				{Role: chat.ChatRoleSystem, Content: "system prompt"},
+				{Role: chat.ChatRoleUser, Content: "Ran `git status`\n\n```\nOn branch main\n```"},
+				{Role: chat.ChatRoleUser, Content: "Ran `git diff`\n\n```\n\n```"},
+			},
+			want: "Ran `git status` ``` On branch main ```",
+		},
+		{
+			name: "keeps regular prompt that merely starts with Ran",
+			messages: []chat.ChatMessage{
+				{Role: chat.ChatRoleUser, Content: "Ran into a build error on Linux"},
+			},
+			want: "Ran into a build error on Linux",
+		},
+		{
+			name: "skips whitespace-only prompt and uses later regular prompt",
+			messages: []chat.ChatMessage{
+				{Role: chat.ChatRoleUser, Content: "Ran `ls`\n\n```\nREADME.md\n```"},
+				{Role: chat.ChatRoleUser, Content: "   \n\t  "},
+				{Role: chat.ChatRoleUser, Content: "Fix the failing store test"},
+			},
+			want: "Fix the failing store test",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestStore(t)
+			ctx := context.Background()
+			state := chatSessionFixture("sess-"+tc.name, "test-model", "test-provider")
+			state.Messages = tc.messages
+			require.NoError(t, s.Save(ctx, state, time.Second))
+
+			sum, err := s.Summary(ctx, state.SessionID)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, sum.Title)
+		})
+	}
+}

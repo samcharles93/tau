@@ -411,3 +411,40 @@ func TestGrepFallsBackToDirectWhenNoCandidatesInSubtree(t *testing.T) {
 		t.Fatalf("an empty candidate set must not hide real matches, got:\n%s", res.Content)
 	}
 }
+
+type countingGrepIndex struct {
+	files []string
+	calls int
+}
+
+func (c *countingGrepIndex) Candidates(context.Context, string, bool, bool) ([]string, bool) {
+	c.calls++
+	return c.files, true
+}
+
+func TestGrepSkipsIndexForSingleFilePath(t *testing.T) {
+	tmp := t.TempDir()
+	target := filepath.Join(tmp, "go.mod")
+	createGrepTestFile(t, tmp, "go.mod", "module example.com/tau\nrequire github.com/samcharles93/ai-sdk v1.0.0\n")
+
+	index := &countingGrepIndex{files: []string{target}}
+	tool := NewGrepTool(tmp, index)
+	res, err := tool.Execute(context.Background(), json.RawMessage(
+		`{"pattern":"ai-sdk","path":"go.mod"}`,
+	), nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("unexpected tool error: %s", res.Content)
+	}
+	if index.calls != 0 {
+		t.Fatalf("workspaceIndex.Candidates called %d times for single-file grep, want 0", index.calls)
+	}
+	if got := res.MetricLabels["search_backend"]; got != "direct" {
+		t.Fatalf("search_backend = %q, want direct", got)
+	}
+	if !strings.Contains(res.Content, "ai-sdk") {
+		t.Fatalf("expected match in single-file grep output, got:\n%s", res.Content)
+	}
+}
