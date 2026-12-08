@@ -125,6 +125,25 @@ func (m *model) identitySegs(full bool) []statusSeg {
 	return segs
 }
 
+// syncContextWindow updates m.ctxWindow from an explicit model context window
+// when provided, falling back to the catalog entry for m.modelName/m.provider.
+func (m *model) syncContextWindow(explicit int) {
+	if explicit > 0 {
+		m.ctxWindow = explicit
+		return
+	}
+	m.ctxWindow = m.currentModelRef().Config.ContextWindow
+}
+
+// effectiveContextWindow returns the context window size used by the status bar
+// and /cost, preferring m.ctxWindow and falling back to m.currentModelRef().
+func (m *model) effectiveContextWindow() int {
+	if m.ctxWindow > 0 {
+		return m.ctxWindow
+	}
+	return m.currentModelRef().Config.ContextWindow
+}
+
 // sessionTokenSegs returns the token/cost/duration/context-% right-side
 // segments shared by every state that shows usage metrics (Ready,
 // Cancelled, Streaming) - the same content computeStatusBar always showed,
@@ -150,7 +169,7 @@ func (m *model) sessionTokenSegs() []statusSeg {
 	if totals.TurnDurationMs > 0 {
 		segs = append(segs, statusSeg{Text: formatDurationCompact(totals.TurnDurationMs), Prio: prioDuration})
 	}
-	if pct := contextPct(totals.LastPromptTokens, m.ctxWindow); pct >= 0 {
+	if pct := contextPct(totals.LastPromptTokens, m.effectiveContextWindow()); pct >= 0 {
 		segs = append(segs, statusSeg{
 			Text:  fmt.Sprintf("ctx %d%%", pct),
 			Style: contextStyle(pct),

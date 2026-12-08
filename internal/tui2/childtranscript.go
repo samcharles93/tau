@@ -115,9 +115,10 @@ func (m *model) handleChildTranscriptViewerKey(msg tea.KeyPressMsg) tea.Cmd {
 	return cmd
 }
 
-// compositeChildTranscriptViewer overlays the open child transcript viewer
-// centered on top of base. Mirrors compositeDiffViewer's shape.
-func (m *model) compositeChildTranscriptViewer(base string) string {
+// childTranscriptLayout computes the rendered child transcript box and its
+// centered screen origin. Shared by compositeChildTranscriptViewer and
+// handleChildTranscriptViewerClick.
+func (m *model) childTranscriptLayout() (body string, bx, by int) {
 	help := "Esc: close  ↑/↓ PgUp/PgDn: scroll"
 	if m.childTranscriptViewer.sessionID != "" {
 		help += "  o: open session"
@@ -128,11 +129,28 @@ func (m *model) compositeChildTranscriptViewer(base string) string {
 		BorderForeground(themeHex(theme.SecondaryColor)).
 		Padding(0, 1)
 
-	body := boxStyle.Render(m.childTranscriptViewer.title + "\n\n" +
+	body = boxStyle.Render(m.childTranscriptViewer.title + "\n\n" +
 		m.childTranscriptViewer.viewport.View() + "\n\n" +
 		toolMetaStyle.Render(help))
+	bx, by = centerRect(m.width, m.height, lipgloss.Width(body), lipgloss.Height(body))
+	return body, bx, by
+}
 
-	bx, by := centerRect(m.width, m.height, lipgloss.Width(body), lipgloss.Height(body))
+// handleChildTranscriptViewerClick closes the child transcript viewer when a
+// left-click lands outside its centered bounds, and leaves it open inside.
+func (m *model) handleChildTranscriptViewerClick(x, y int) tea.Cmd {
+	body, bx, by := m.childTranscriptLayout()
+	bw, bh := lipgloss.Width(body), lipgloss.Height(body)
+	if x < bx || x >= bx+bw || y < by || y >= by+bh {
+		m.childTranscriptViewer = nil
+	}
+	return nil
+}
+
+// compositeChildTranscriptViewer overlays the open child transcript viewer
+// centered on top of base. Mirrors compositeDiffViewer's shape.
+func (m *model) compositeChildTranscriptViewer(base string) string {
+	body, bx, by := m.childTranscriptLayout()
 
 	compositor := lipgloss.NewCompositor(
 		lipgloss.NewLayer(base).X(0).Y(0),

@@ -310,12 +310,13 @@ func (m *model) renderInputArea() string {
 		}
 	}
 
-	title, borderStyle, titleStyle := m.inputModeChrome()
+	_, borderStyle, titleStyle := m.inputModeChrome()
+	badgeTitle := m.inputModeBadgeTitle()
 	body, _, hint := m.clipInputBodyWindow(body, cursorBodyIdx)
 	// Attachment rows always render below the (possibly clipped) input body,
 	// so a long buffer scrolling the input can never hide them.
 	body = append(body, m.renderAttachmentLines()...)
-	return renderInputBox(m.width, title, borderStyle, titleStyle, body, hint)
+	return renderInputBox(m.width, badgeTitle, borderStyle, titleStyle, body, hint)
 }
 
 // lineSelectionBounds converts absolute selection bounds into this line's
@@ -577,6 +578,17 @@ func (m *model) inputModeTitle() string {
 	default:
 		return "chat"
 	}
+}
+
+// inputModeBadgeTitle returns the composer border badge label with a trailing
+// caret indicating clickability ("chat ▾", flipping to "chat ▴" while the
+// mode selector popover is open).
+func (m *model) inputModeBadgeTitle() string {
+	caret := "▾"
+	if m.modeMenu != nil {
+		caret = "▴"
+	}
+	return m.inputModeTitle() + " " + caret
 }
 
 func (m *model) inputModeChrome() (title string, borderStyle, titleStyle lipgloss.Style) {

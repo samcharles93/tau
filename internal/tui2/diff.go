@@ -98,19 +98,36 @@ func (m *model) handleDiffViewerKey(msg tea.KeyPressMsg) tea.Cmd {
 	return cmd
 }
 
-// compositeDiffViewer overlays the open diff viewer centered on top of base,
-// following compositeContextMenu's lipgloss.Compositor shape (see that
-// function's doc comment for why a bare Layer.Draw isn't enough).
-func (m *model) compositeDiffViewer(base string) string {
+// diffViewerLayout computes the rendered diff viewer box and its centered
+// screen origin. Shared by compositeDiffViewer and handleDiffViewerClick.
+func (m *model) diffViewerLayout() (body string, bx, by int) {
 	boxStyle := lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(themeHex(theme.SecondaryColor)).
 		Padding(0, 1)
 
 	title := m.diffViewer.title
-	body := boxStyle.Render(title + "\n\n" + m.diffViewer.viewport.View() + "\n\n" + toolMetaStyle.Render("Esc: close  ↑/↓ PgUp/PgDn: scroll"))
+	body = boxStyle.Render(title + "\n\n" + m.diffViewer.viewport.View() + "\n\n" + toolMetaStyle.Render("Esc: close  ↑/↓ PgUp/PgDn: scroll"))
+	bx, by = centerRect(m.width, m.height, lipgloss.Width(body), lipgloss.Height(body))
+	return body, bx, by
+}
 
-	bx, by := centerRect(m.width, m.height, lipgloss.Width(body), lipgloss.Height(body))
+// handleDiffViewerClick closes the diff viewer when a left-click lands outside
+// its centered bounds, and leaves it open on clicks inside.
+func (m *model) handleDiffViewerClick(x, y int) tea.Cmd {
+	body, bx, by := m.diffViewerLayout()
+	bw, bh := lipgloss.Width(body), lipgloss.Height(body)
+	if x < bx || x >= bx+bw || y < by || y >= by+bh {
+		m.diffViewer = nil
+	}
+	return nil
+}
+
+// compositeDiffViewer overlays the open diff viewer centered on top of base,
+// following compositeContextMenu's lipgloss.Compositor shape (see that
+// function's doc comment for why a bare Layer.Draw isn't enough).
+func (m *model) compositeDiffViewer(base string) string {
+	body, bx, by := m.diffViewerLayout()
 
 	compositor := lipgloss.NewCompositor(
 		lipgloss.NewLayer(base).X(0).Y(0),

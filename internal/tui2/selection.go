@@ -94,17 +94,38 @@ func (g layoutGeometry) hitModeBadge(x, y int) bool {
 	return y == g.inputStartY && g.modeBadgeStartX >= 0 && x >= g.modeBadgeStartX && x < g.modeBadgeEndX
 }
 
+func (g layoutGeometry) hitNewOutputPill(x, y int) bool {
+	return g.newOutputPillY >= 0 && y == g.newOutputPillY && x >= g.newOutputPillStartX && x < g.newOutputPillEndX
+}
+
+func (m *model) hasExclusiveOverlayOpen() bool {
+	return m.helpOverlay != nil ||
+		m.diffViewer != nil ||
+		m.childTranscriptViewer != nil ||
+		m.sessionTreeOverlay != nil ||
+		m.contextMenu != nil ||
+		m.modeMenu != nil ||
+		m.palette != nil
+}
+
 func (m *model) handleOverlayMousePress(x, y int) (tea.Cmd, bool) {
-	if m.helpOverlay != nil {
+	switch {
+	case m.helpOverlay != nil:
 		return m.handleHelpOverlayClick(x, y), true
-	}
-	if m.contextMenu != nil {
+	case m.diffViewer != nil:
+		return m.handleDiffViewerClick(x, y), true
+	case m.childTranscriptViewer != nil:
+		return m.handleChildTranscriptViewerClick(x, y), true
+	case m.sessionTreeOverlay != nil:
+		return m.handleSessionTreeClick(x, y), true
+	case m.contextMenu != nil:
 		return m.handleContextMenuClick(x, y), true
-	}
-	if m.modeMenu != nil {
+	case m.modeMenu != nil:
 		return m.handleModeMenuClick(x, y), true
+	case m.palette != nil:
+		return m.handlePaletteClick(x, y), true
 	}
-	return nil, false
+	return m.handleCompletionsClick(x, y)
 }
 
 func (m *model) pressToolsArea(geom layoutGeometry, y int) {
@@ -134,6 +155,12 @@ func (m *model) handleMousePress(x, y int) tea.Cmd {
 	}
 
 	switch {
+	case geom.hitNewOutputPill(x, y):
+		m.clearAllSelections()
+		m.viewport.GotoBottom()
+		m.autoFollow = true
+		return nil
+
 	case y >= geom.viewportStartY && y <= geom.viewportEndY:
 		m.clearAllSelections()
 		m.focusedTool = -1
@@ -181,7 +208,7 @@ func (m *model) handleMousePress(x, y int) tea.Cmd {
 func (m *model) handleMouseDrag(x, y int) {
 	// A context menu is never a drag target - defensive guard, since a
 	// menu never sets m.dragRegion itself.
-	if m.contextMenu != nil || m.modeMenu != nil {
+	if m.hasExclusiveOverlayOpen() {
 		return
 	}
 	switch m.dragRegion {
@@ -245,7 +272,9 @@ func (m *model) handleMouseRelease() tea.Cmd {
 		// doesn't know about that, so it's checked here first. A click on
 		// ordinary text still just clears the selection, same as before.
 		if !m.viewportSel.dragging {
-			m.toggleCommittedToolAtLine(m.viewportSel.anchor)
+			if !m.toggleCommittedToolAtLine(m.viewportSel.anchor) {
+				m.toggleCommittedReasoningAtLine(m.viewportSel.anchor)
+			}
 			m.viewportSel.clear()
 			return nil
 		}
@@ -256,11 +285,7 @@ func (m *model) handleMouseRelease() tea.Cmd {
 		if !m.statusSel.dragging {
 			anchor := m.statusSel.anchor
 			m.statusSel.clear()
-			geom := m.computeLayout()
-			if geom.modelNameStartX >= 0 && anchor >= geom.modelNameStartX && anchor < geom.modelNameEndX {
-				return m.openModelPalette()
-			}
-			return nil
+			return m.handleStatusBarClick(anchor)
 		}
 		return m.finalizeSelection(&m.statusSel, m.statusSelectionText, "")
 	case dragTools:
@@ -275,6 +300,22 @@ func (m *model) handleMouseRelease() tea.Cmd {
 			return cmd
 		}
 		return m.finalizeSelection(&m.toolsSel, m.toolsSelectionText, "line")
+	}
+	return nil
+}
+
+// handleStatusBarClick dispatches plain-click actions on clickable status-bar
+// segments ("Ctrl+C Stop", "ctx N%", and the active model name) while leaving
+// drag-to-select untouched.
+func (m *model) handleStatusBarClick(x int) tea.Cmd {
+	geom := m.computeLayout()
+	switch {
+	case geom.stopHintStartX >= 0 && x >= geom.stopHintStartX && x < geom.stopHintEndX:
+		return m.handleCtrlC()
+	case geom.ctxPctStartX >= 0 && x >= geom.ctxPctStartX && x < geom.ctxPctEndX:
+		return m.handleSlashCommand("/context")
+	case geom.modelNameStartX >= 0 && x >= geom.modelNameStartX && x < geom.modelNameEndX:
+		return m.openModelPalette()
 	}
 	return nil
 }

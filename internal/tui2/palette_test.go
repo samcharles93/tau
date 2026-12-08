@@ -1,6 +1,7 @@
 package tui2
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -344,5 +345,112 @@ func TestPickerSearchLongQueryStaysWithinWidth(t *testing.T) {
 	}
 	if !strings.Contains(stripANSI(out), "…") {
 		t.Fatalf("search = %q, want leading ellipsis", stripANSI(out))
+	}
+}
+
+func TestModelPaletteMouseWheelScrollsWithoutScrollingViewport(t *testing.T) {
+	m := newTestModel(&fakeRuntime{}, nil)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	for i := range 60 {
+		m.appendMessage("user", fmt.Sprintf("history line %02d", i))
+	}
+	m.View()
+	m.viewport.GotoBottom()
+	startOffset := m.viewport.YOffset()
+	if startOffset == 0 {
+		t.Fatal("expected scrollable viewport with non-zero YOffset")
+	}
+
+	models := make([]tauchat.ChatModelRef, 15)
+	for i := range models {
+		models[i] = tauchat.ChatModelRef{ID: fmt.Sprintf("model-%02d", i), Provider: "openai"}
+	}
+	m.availableModels = models
+	m.openModelPalette()
+
+	// Wheel down moves selection through the list and clamps at len-1 without
+	// scrolling the background viewport.
+	for range 20 {
+		m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelDown, X: 50, Y: 15})
+	}
+	if got := m.palette.picker.selected; got != len(models)-1 {
+		t.Fatalf("after wheel down: selected = %d, want %d", got, len(models)-1)
+	}
+	if got := m.viewport.YOffset(); got != startOffset {
+		t.Fatalf("viewport scrolled while palette open: YOffset = %d, want %d", got, startOffset)
+	}
+
+	// Wheel up moves selection back and clamps at 0 without scrolling viewport.
+	for range 25 {
+		m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelUp, X: 50, Y: 15})
+	}
+	if got := m.palette.picker.selected; got != 0 {
+		t.Fatalf("after wheel up: selected = %d, want 0", got)
+	}
+	if got := m.viewport.YOffset(); got != startOffset {
+		t.Fatalf("viewport scrolled on wheel up while palette open: YOffset = %d, want %d", got, startOffset)
+	}
+}
+
+func TestModelPaletteMouseClickSelectsItemAndOutsideCloses(t *testing.T) {
+	rt := &fakeRuntime{}
+	m := newTestModel(rt, nil)
+	m.availableModels = []tauchat.ChatModelRef{
+		{ID: "zai-glm-5-4", Provider: "mistral"},
+		{ID: "claude-3", Provider: "anthropic"},
+		{ID: "gpt-5", Provider: "openai"},
+	}
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m.openModelPalette()
+
+	_, bx, by, rows, rowForBoxLine := m.paletteLayout()
+	targetRow := -1
+	for i, r := range rows {
+		if r.Word == "claude-3" {
+			targetRow = i
+			break
+		}
+	}
+	if targetRow < 0 {
+		t.Fatalf("palette rows missing claude-3: %+v", rows)
+	}
+	targetBoxLine := -1
+	for lineIdx, rowIdx := range rowForBoxLine {
+		if rowIdx == targetRow {
+			targetBoxLine = lineIdx
+			break
+		}
+	}
+	if targetBoxLine < 0 {
+		t.Fatalf("rowForBoxLine missing row %d: %v", targetRow, rowForBoxLine)
+	}
+
+	// Clicking inside non-item chrome (search row) keeps the palette open.
+	m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: bx + 4, Y: by + 1})
+	if m.palette == nil {
+		t.Fatal("clicking search row inside palette should keep palette open")
+	}
+
+	// Clicking the claude-3 item row selects it and closes the palette.
+	_, cmd := m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: bx + 4, Y: by + targetBoxLine})
+	drainCmd(cmd)
+	if m.palette != nil {
+		t.Fatal("clicking an item row should close the palette")
+	}
+	if m.modelName != "claude-3" {
+		t.Fatalf("modelName = %q, want claude-3", m.modelName)
+	}
+
+	// Clicking outside the palette bounds closes it without changing model.
+	m.openModelPalette()
+	if m.palette == nil {
+		t.Fatal("expected palette to reopen")
+	}
+	m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: 0, Y: 0})
+	if m.palette != nil {
+		t.Fatal("clicking outside palette bounds should close palette")
+	}
+	if m.modelName != "claude-3" {
+		t.Fatalf("clicking outside changed modelName to %q, want claude-3", m.modelName)
 	}
 }

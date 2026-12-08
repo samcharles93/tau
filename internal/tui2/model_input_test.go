@@ -1044,8 +1044,8 @@ func TestShellModePromptAndNavigation(t *testing.T) {
 	// Typing "!" enters shell mode: title "shell", prompt "! ", no duplicate "!".
 	m.dispatchKey(tea.KeyPressMsg{Code: '!', Text: "!"})
 	plain := stripANSI(m.renderInputArea())
-	if !strings.Contains(plain, "╭ shell ─") {
-		t.Fatalf("after '!': expected 'shell' box title, got:\n%s", plain)
+	if !strings.Contains(plain, "╭ shell ▾ ─") {
+		t.Fatalf("after '!': expected 'shell ▾' box title, got:\n%s", plain)
 	}
 	if !strings.Contains(plain, "│ ! ") || strings.Contains(plain, "> !") || strings.Contains(plain, "! !") {
 		t.Fatalf("after '!': expected single '! ' prompt without duplicate bang, got:\n%s", plain)
@@ -1054,8 +1054,8 @@ func TestShellModePromptAndNavigation(t *testing.T) {
 	// Typing a second "!" upgrades to shell local: title "shell local", prompt "!! ".
 	m.dispatchKey(tea.KeyPressMsg{Code: '!', Text: "!"})
 	plain = stripANSI(m.renderInputArea())
-	if !strings.Contains(plain, "╭ shell local ─") {
-		t.Fatalf("after '!!': expected 'shell local' box title, got:\n%s", plain)
+	if !strings.Contains(plain, "╭ shell local ▾ ─") {
+		t.Fatalf("after '!!': expected 'shell local ▾' box title, got:\n%s", plain)
 	}
 	if !strings.Contains(plain, "│ !! ") || strings.Contains(plain, "!! !") {
 		t.Fatalf("after '!!': expected single '!! ' prompt without duplicate bang, got:\n%s", plain)

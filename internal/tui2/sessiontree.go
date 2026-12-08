@@ -224,40 +224,83 @@ func renderSessionTreeRow(r sessionTreeRow, selected bool, width int) string {
 	return style.Render(label)
 }
 
-// renderSessionTreeOverlay renders the open session navigator: a scrolling
-// window over sessionTreeRows (scrollWindow, shared with renderCompletions -
-// render.go) wrapped in the same titled box convention as /help and the
-// palette (renderBoxAround, input.go).
-func (m *model) renderSessionTreeOverlay() string {
+// sessionTreeLayout computes the rendered session tree box, its centered origin,
+// rows, and a per-box-line mapping to row indices (-1 for borders/indicators).
+// Shared by compositeSessionTreeOverlay and handleSessionTreeClick.
+func (m *model) sessionTreeLayout() (rendered string, bx, by int, rows []sessionTreeRow, rowForBoxLine []int) {
 	st := m.sessionTreeOverlay
 	width := paletteOverlayWidth(m.width)
 	innerWidth := max(width-4, 20)
 
-	rows := m.sessionTreeRows()
+	rows = m.sessionTreeRows()
 	if st.selected < 0 || st.selected >= len(rows) {
 		st.selected = 0
 	}
 
 	var body []string
+	rowForBoxLine = []int{-1} // top border
 	switch {
 	case len(rows) == 0 && m.sessionsFetchInFlight:
 		body = append(body, compDescStyle.Render("loading sessions…"))
+		rowForBoxLine = append(rowForBoxLine, -1)
 	case len(rows) == 0:
 		body = append(body, compDescStyle.Render("no saved sessions"))
+		rowForBoxLine = append(rowForBoxLine, -1)
 	default:
 		start, end := scrollWindow(st.selected, len(rows), 10)
 		if start > 0 {
 			body = append(body, compMoreStyle.Render(fmt.Sprintf("  ↑ %d more", start)))
+			rowForBoxLine = append(rowForBoxLine, -1)
 		}
 		for i := start; i < end; i++ {
-			body = append(body, renderSessionTreeRow(rows[i], i == st.selected, innerWidth))
+			for line := range strings.SplitSeq(renderSessionTreeRow(rows[i], i == st.selected, innerWidth), "\n") {
+				body = append(body, line)
+				rowForBoxLine = append(rowForBoxLine, i)
+			}
 		}
 		if remaining := len(rows) - end; remaining > 0 {
 			body = append(body, compMoreStyle.Render(fmt.Sprintf("  ↓ %d more", remaining)))
+			rowForBoxLine = append(rowForBoxLine, -1)
 		}
 	}
+	rowForBoxLine = append(rowForBoxLine, -1) // bottom border
 
-	return renderBoxAround(width, "Sessions", body)
+	rendered = renderBoxAround(width, "Sessions", body)
+	bx, by = centerRect(m.width, m.height, lipgloss.Width(rendered), lipgloss.Height(rendered))
+	return rendered, bx, by, rows, rowForBoxLine
+}
+
+// handleSessionTreeWheel moves the session tree selection by dir, clamped to
+// [0, len(rows)-1].
+func (m *model) handleSessionTreeWheel(dir int) {
+	rows := m.sessionTreeRows()
+	if len(rows) == 0 {
+		m.sessionTreeOverlay.selected = 0
+		return
+	}
+	m.sessionTreeOverlay.selected = max(0, min(m.sessionTreeOverlay.selected+dir, len(rows)-1))
+}
+
+// handleSessionTreeClick resolves a left-click while the session tree overlay
+// is open: clicking outside closes it; clicking a session row loads that session.
+func (m *model) handleSessionTreeClick(x, y int) tea.Cmd {
+	rendered, bx, by, rows, rowForBoxLine := m.sessionTreeLayout()
+	bw, bh := lipgloss.Width(rendered), lipgloss.Height(rendered)
+	if x < bx || x >= bx+bw || y < by || y >= by+bh {
+		m.sessionTreeOverlay = nil
+		return nil
+	}
+	relY := y - by
+	if relY < 0 || relY >= len(rowForBoxLine) {
+		return nil
+	}
+	rowIdx := rowForBoxLine[relY]
+	if rowIdx < 0 || rowIdx >= len(rows) {
+		return nil
+	}
+	id := rows[rowIdx].id
+	m.sessionTreeOverlay = nil
+	return sendCommand(m.runtime, tauchat.LoadSessionCommand{SessionID: id})
 }
 
 // agentAttribution builds a human-readable agent identity string from the
@@ -285,8 +328,7 @@ func agentAttribution(specName, instanceID string) string {
 // shape (see compositeContextMenu's doc comment for why a bare Layer.Draw
 // isn't enough).
 func (m *model) compositeSessionTreeOverlay(base string) string {
-	rendered := m.renderSessionTreeOverlay()
-	bx, by := centerRect(m.width, m.height, lipgloss.Width(rendered), lipgloss.Height(rendered))
+	rendered, bx, by, _, _ := m.sessionTreeLayout()
 
 	compositor := lipgloss.NewCompositor(
 		lipgloss.NewLayer(base).X(0).Y(0),

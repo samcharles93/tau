@@ -6,6 +6,7 @@ import (
 	"time"
 
 	tauchat "github.com/samcharles93/tau/internal/chat"
+	tauconfig "github.com/samcharles93/tau/internal/config"
 	"github.com/samcharles93/tau/internal/eventbus"
 	"github.com/samcharles93/tau/internal/metrics"
 )
@@ -335,5 +336,84 @@ func TestComputeStatusBarContextUsesLatestPromptTokens(t *testing.T) {
 	}
 	if strings.Contains(plain, "ctx 60%") {
 		t.Fatalf("status bar = %q, used cumulative prompt tokens for context", plain)
+	}
+}
+
+func TestComputeStatusBarContextWindowSyncedFromStartupSnapshotAndModelSwitch(t *testing.T) {
+	bus := eventbus.New()
+	t.Cleanup(bus.Close)
+	tracker := metrics.NewUsageTracker(bus.Client("usage"))
+	t.Cleanup(tracker.Close)
+	pub := eventbus.Publish[tauchat.MetricEvent](bus.Client("coordinator"))
+	pub.Publish(tauchat.MetricEvent{
+		Category: tauchat.MetricCategoryLLM,
+		Name:     "llm.response",
+		Value:    34_000,
+		Labels: map[string]string{
+			"prompt_tokens":     "33900",
+			"completion_tokens": "100",
+		},
+		SessionID: "sess",
+	})
+	for range 100 {
+		if totals := tracker.Snapshot("sess"); totals != nil && totals.TotalTokens == 34_000 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	models := []tauchat.ChatModelRef{
+		{ID: "zai-glm-5-4", Provider: "mistral", Config: tauconfig.ModelConfig{ContextWindow: 1_000_000}},
+		{ID: "small-model", Provider: "openai", Config: tauconfig.ModelConfig{ContextWindow: 100_000}},
+		{ID: "unknown-model", Provider: "local"},
+	}
+
+	// Startup populates ctxWindow from availableModels.
+	m := newModel(t.Context(), &fakeRuntime{}, nil, "sess", "zai-glm-5-4", "mistral", models, nil, nil, "peek", "", false, tracker, false)
+	m.width = 140
+	if m.ctxWindow != 1_000_000 {
+		t.Fatalf("startup ctxWindow = %d, want 1000000", m.ctxWindow)
+	}
+	if plain := stripANSI(m.computeStatusBar()); !strings.Contains(plain, "ctx 3%") {
+		t.Fatalf("startup status bar = %q, want 'ctx 3%%'", plain)
+	}
+
+	// Snapshot with explicit ContextWindow updates ctxWindow even without catalog entry.
+	m.availableModels = models
+	m.ctxWindow = 0
+	m.applySnapshot(tauchat.ChatSessionSnapshotEvent{
+		State: tauchat.ChatSessionState{
+			SessionID:    "sess",
+			ProviderName: "mistral",
+			Model: tauchat.ChatModelRef{
+				ID:       "custom-snap-model",
+				Provider: "mistral",
+				Config:   tauconfig.ModelConfig{ContextWindow: 500_000},
+			},
+		},
+	})
+	if m.ctxWindow != 500_000 {
+		t.Fatalf("snapshot ctxWindow = %d, want 500000", m.ctxWindow)
+	}
+	if plain := stripANSI(m.computeStatusBar()); !strings.Contains(plain, "ctx 7%") {
+		t.Fatalf("snapshot status bar = %q, want 'ctx 7%%'", plain)
+	}
+
+	// Switching models via /model updates ctxWindow immediately.
+	drainCmd(m.cmdModel("small-model"))
+	if m.ctxWindow != 100_000 {
+		t.Fatalf("after /model small-model: ctxWindow = %d, want 100000", m.ctxWindow)
+	}
+	if plain := stripANSI(m.computeStatusBar()); !strings.Contains(plain, "ctx 34%") {
+		t.Fatalf("switched status bar = %q, want 'ctx 34%%'", plain)
+	}
+
+	// Switching to a model with unknown context window clears stale ctxWindow.
+	drainCmd(m.cmdModel("unknown-model"))
+	if m.ctxWindow != 0 {
+		t.Fatalf("after /model unknown-model: ctxWindow = %d, want 0", m.ctxWindow)
+	}
+	if plain := stripANSI(m.computeStatusBar()); strings.Contains(plain, "ctx ") {
+		t.Fatalf("unknown-window status bar = %q, must not show stale ctx %%", plain)
 	}
 }

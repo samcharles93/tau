@@ -49,6 +49,16 @@ func (p *listPicker) ClampSelection(rowCount int) int {
 	return p.selected
 }
 
+// MoveSelection advances the selection by delta within [0, rowCount-1].
+func (p *listPicker) MoveSelection(delta, rowCount int) {
+	if rowCount <= 0 {
+		p.selected = 0
+		return
+	}
+	p.ClampSelection(rowCount)
+	p.selected = max(0, min(p.selected+delta, rowCount-1))
+}
+
 // HandleKey consumes the common interaction vocabulary for a searchable
 // picker. Global shortcuts are deliberately left to the caller so the same
 // component can be embedded in different overlays.
@@ -165,23 +175,38 @@ func pickerWordLeft(query string, cursor int) int {
 }
 
 func (p *listPicker) Render(rows []compRow, width int) string {
+	rendered, _ := p.renderLayout(rows, width)
+	return rendered
+}
+
+// renderLayout renders the picker box and returns rowForBoxLine, mapping each
+// rendered box line (including borders, search bar, dividers, and footer) to
+// its index in rows or -1 for non-item lines.
+func (p *listPicker) renderLayout(rows []compRow, width int) (rendered string, rowForBoxLine []int) {
 	innerWidth := max(width-4, 1)
 	selected := p.ClampSelection(len(rows))
 	body := []string{
 		renderPickerSearch(p.query, p.cursor, innerWidth),
 		paletteDividerStyle.Render(strings.Repeat("─", innerWidth)),
 	}
+	// Line 0 is the top border, followed by the search row and top divider.
+	rowForBoxLine = []int{-1, -1, -1}
 	if len(rows) == 0 {
 		body = append(body, compDescStyle.Render("No matches"))
+		rowForBoxLine = append(rowForBoxLine, -1)
 	} else {
-		body = append(body, strings.Split(renderCompletions(rows, selected, innerWidth), "\n")...)
+		compLines, compRowMap := renderCompletionsLines(rows, selected, innerWidth)
+		body = append(body, compLines...)
+		rowForBoxLine = append(rowForBoxLine, compRowMap...)
 	}
 	body = append(
 		body,
 		paletteDividerStyle.Render(strings.Repeat("─", innerWidth)),
 		compDescStyle.Render(fmt.Sprintf("↑↓ navigate  enter select  esc close  ·  %d results", len(rows))),
 	)
-	return renderBoxAround(width, p.title, body)
+	// Bottom divider, footer row, and bottom border.
+	rowForBoxLine = append(rowForBoxLine, -1, -1, -1)
+	return renderBoxAround(width, p.title, body), rowForBoxLine
 }
 
 func renderPickerSearch(query string, cursor, width int) string {

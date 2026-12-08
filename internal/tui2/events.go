@@ -403,6 +403,9 @@ func (m *model) handleSessionEvent(evt tauchat.ChatEvent) (tea.Cmd, bool) {
 func (m *model) handleSummarizeConfigEvent(evt tauchat.ChatEvent) (tea.Cmd, bool) {
 	switch e := evt.(type) {
 	case tauchat.ContextUsageEvent:
+		if e.ContextWindow > 0 {
+			m.ctxWindow = e.ContextWindow
+		}
 		// /context report: per-category token attribution in scrollback,
 		// plus a one-line banner with the overall utilisation.
 		m.appendMessage("system", contextUsageText(e))
@@ -696,6 +699,14 @@ func (m *model) applySnapshot(e tauchat.ChatSessionSnapshotEvent) {
 	}
 	if state.ProviderName != "" {
 		m.provider = state.ProviderName
+	}
+	switch {
+	case state.Model.Config.ContextWindow > 0:
+		m.ctxWindow = state.Model.Config.ContextWindow
+	case state.Model.ID != "" || state.ProviderName != "":
+		m.syncContextWindow(0)
+	case m.ctxWindow == 0:
+		m.syncContextWindow(0)
 	}
 	// N15: statusText consistently means "model @ provider"; never carry
 	// error text here - errors go through m.notification.

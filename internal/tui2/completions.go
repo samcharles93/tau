@@ -500,20 +500,79 @@ func completionsOverlayTitle(rows []compRow) string {
 	return group
 }
 
-func (m *model) renderCompletionsOverlay(rows []compRow) string {
+// completionsOverlayLayout computes the rendered completions box, its centered
+// origin, and a per-box-line mapping to row indices (-1 for borders, headers,
+// and overflow indicators). Shared by compositeCompletionsOverlay and
+// handleCompletionsClick.
+func (m *model) completionsOverlayLayout(rows []compRow) (rendered string, bx, by int, rowForBoxLine []int) {
 	width := paletteOverlayWidth(m.width)
 	innerWidth := max(width-4, 1)
 	selected := m.compSelected
 	if selected < 0 || selected >= len(rows) {
 		selected = 0
 	}
-	body := strings.Split(renderCompletions(rows, selected, innerWidth), "\n")
-	return renderBoxAround(width, completionsOverlayTitle(rows), body)
+	body, compRowMap := renderCompletionsLines(rows, selected, innerWidth)
+	rowForBoxLine = make([]int, 0, len(compRowMap)+2)
+	rowForBoxLine = append(rowForBoxLine, -1)
+	rowForBoxLine = append(rowForBoxLine, compRowMap...)
+	rowForBoxLine = append(rowForBoxLine, -1)
+	rendered = renderBoxAround(width, completionsOverlayTitle(rows), body)
+	bx, by = centerRect(m.width, m.height, lipgloss.Width(rendered), lipgloss.Height(rendered))
+	return rendered, bx, by, rowForBoxLine
+}
+
+// handleCompletionsWheel moves compSelected by dir when the completions
+// dropdown is visible, returning true when consumed.
+func (m *model) handleCompletionsWheel(dir int) bool {
+	rows, token, ok := m.completionsVisible()
+	if !ok {
+		return false
+	}
+	if m.compToken != token {
+		m.compToken = token
+		m.compSelected = 0
+	}
+	m.compSelected = max(0, min(m.compSelected+dir, len(rows)-1))
+	return true
+}
+
+// handleCompletionsClick accepts a clicked completion row when the soft
+// completions dropdown is visible and the click lands inside its box. Clicks
+// outside fall through (handled=false) so the composer and other controls stay
+// directly clickable.
+func (m *model) handleCompletionsClick(x, y int) (tea.Cmd, bool) {
+	rows, token, ok := m.completionsVisible()
+	if !ok {
+		return nil, false
+	}
+	rendered, bx, by, rowForBoxLine := m.completionsOverlayLayout(rows)
+	bw, bh := lipgloss.Width(rendered), lipgloss.Height(rendered)
+	if x < bx || x >= bx+bw || y < by || y >= by+bh {
+		return nil, false
+	}
+	if m.compToken != token {
+		m.compToken = token
+		m.compSelected = 0
+	}
+	relY := y - by
+	if relY < 0 || relY >= len(rowForBoxLine) {
+		return nil, true
+	}
+	rowIdx := rowForBoxLine[relY]
+	if rowIdx < 0 || rowIdx >= len(rows) {
+		return nil, true
+	}
+	m.compSelected = rowIdx
+	cmd := m.handleCompletionEnter(rows)
+	m.syncCompletionSelection()
+	if paletteCmd, opened := m.maybeOpenInputPalette(); opened {
+		return tea.Batch(cmd, paletteCmd), true
+	}
+	return cmd, true
 }
 
 func (m *model) compositeCompletionsOverlay(base string, rows []compRow, _ string) string {
-	rendered := m.renderCompletionsOverlay(rows)
-	bx, by := centerRect(m.width, m.height, lipgloss.Width(rendered), lipgloss.Height(rendered))
+	rendered, bx, by, _ := m.completionsOverlayLayout(rows)
 
 	compositor := lipgloss.NewCompositor(
 		lipgloss.NewLayer(base).X(0).Y(0),

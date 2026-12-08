@@ -226,14 +226,46 @@ func paletteOverlayWidth(termWidth int) int {
 }
 
 func (m *model) renderPaletteOverlay() string {
+	rendered, _, _, _, _ := m.paletteLayout()
+	return rendered
+}
+
+// paletteLayout computes the rendered palette box, its centered origin, the
+// current filtered rows, and the box-line-to-row index map. Shared by
+// compositePaletteOverlay and handlePaletteClick so render and hit-testing
+// never diverge.
+func (m *model) paletteLayout() (rendered string, bx, by int, rows []compRow, rowForBoxLine []int) {
 	width := paletteOverlayWidth(m.width)
-	rows := m.paletteRows()
-	return m.palette.picker.Render(rows, width)
+	rows = m.paletteRows()
+	rendered, rowForBoxLine = m.palette.picker.renderLayout(rows, width)
+	bx, by = centerRect(m.width, m.height, lipgloss.Width(rendered), lipgloss.Height(rendered))
+	return rendered, bx, by, rows, rowForBoxLine
+}
+
+// handlePaletteClick resolves a left-click while a palette is open. Clicking
+// outside the box closes the palette; clicking a visible item row selects and
+// confirms that item; clicking non-item chrome inside the box keeps it open.
+func (m *model) handlePaletteClick(x, y int) tea.Cmd {
+	rendered, bx, by, rows, rowForBoxLine := m.paletteLayout()
+	bw, bh := lipgloss.Width(rendered), lipgloss.Height(rendered)
+	if x < bx || x >= bx+bw || y < by || y >= by+bh {
+		m.palette = nil
+		return nil
+	}
+	relY := y - by
+	if relY < 0 || relY >= len(rowForBoxLine) {
+		return nil
+	}
+	rowIdx := rowForBoxLine[relY]
+	if rowIdx < 0 || rowIdx >= len(rows) {
+		return nil
+	}
+	m.palette.picker.selected = rowIdx
+	return m.acceptPaletteRow(rows[rowIdx])
 }
 
 func (m *model) compositePaletteOverlay(base string) string {
-	rendered := m.renderPaletteOverlay()
-	bx, by := centerRect(m.width, m.height, lipgloss.Width(rendered), lipgloss.Height(rendered))
+	rendered, bx, by, _, _ := m.paletteLayout()
 
 	compositor := lipgloss.NewCompositor(
 		lipgloss.NewLayer(base).X(0).Y(0),

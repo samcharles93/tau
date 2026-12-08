@@ -431,6 +431,7 @@ func (m *model) cmdModel(modelID string) tea.Cmd {
 		m.provider = model.Provider
 		patch.Provider = &m.provider
 	}
+	m.syncContextWindow(model.Config.ContextWindow)
 	notice := "model: " + model.ID
 	if model.Provider != "" {
 		notice += " (" + model.Provider + ")"
@@ -498,7 +499,7 @@ func (m *model) cmdCost(_ string) tea.Cmd {
 		return m.setNotification("no usage recorded yet")
 	}
 
-	ctxWindow := m.currentModelRef().Config.ContextWindow
+	ctxWindow := m.effectiveContextWindow()
 
 	var b strings.Builder
 	b.WriteString("Usage:")

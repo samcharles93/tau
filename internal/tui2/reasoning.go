@@ -208,6 +208,20 @@ func (m *model) toggleReasoningBlock(key string) bool {
 	return false
 }
 
+// toggleCommittedReasoningAtLine toggles whichever committed reasoning block
+// occupies logical scrollback line idx, mirroring toggleCommittedToolAtLine.
+func (m *model) toggleCommittedReasoningAtLine(idx int) bool {
+	for _, b := range m.committedReasoning {
+		if idx < b.lineIdx || idx >= b.lineIdx+b.lineCount {
+			continue
+		}
+		b.collapsed = !b.collapsed
+		m.spliceCommittedReasoning(b)
+		return true
+	}
+	return false
+}
+
 // spliceCommittedReasoning re-renders b after a collapse/expand toggle and
 // splices the result into m.renderedLines in place of its previous lines via
 // spliceRenderedBlock - shifting every committed tool group, message range,

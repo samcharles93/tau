@@ -359,19 +359,26 @@ type layoutGeometry struct {
 	panelSepStr string
 	topPadding  int
 
-	viewportStartY int
-	viewportEndY   int
-	toolBoxes      []toolBoxGeometry
-	toolsStartY    int
-	toolsEndY      int
+	viewportStartY      int
+	viewportEndY        int
+	newOutputPillY      int // screen row of "▼ N new · Ctrl+End" pill (-1 when hidden)
+	newOutputPillStartX int // inclusive cell col of pill (-1 when hidden)
+	newOutputPillEndX   int // exclusive cell col of pill
+	toolBoxes           []toolBoxGeometry
+	toolsStartY         int
+	toolsEndY           int
 
 	inputStartY     int
 	inputEndY       int
-	modeBadgeStartX int // inclusive cell col of " <title> " on inputStartY (-1 when absent)
-	modeBadgeEndX   int // exclusive cell col of " <title> " on inputStartY
+	modeBadgeStartX int // inclusive cell col of " <title> ▾ " on inputStartY (-1 when absent)
+	modeBadgeEndX   int // exclusive cell col of " <title> ▾ " on inputStartY
 	statusY         int
 	modelNameStartX int // inclusive cell col of m.modelName on statusY (-1 when absent)
 	modelNameEndX   int // exclusive cell col of m.modelName on statusY
+	ctxPctStartX    int // inclusive cell col of "ctx N%" on statusY (-1 when absent)
+	ctxPctEndX      int // exclusive cell col of "ctx N%" on statusY
+	stopHintStartX  int // inclusive cell col of "Ctrl+C Stop" on statusY (-1 when absent)
+	stopHintEndX    int // exclusive cell col of "Ctrl+C Stop" on statusY
 }
 
 func newModel(
@@ -431,6 +438,7 @@ func newModel(
 		expandedToolCache:         make(map[string]expandedToolCacheEntry),
 	}
 	m.setReasoningMode(reasoningMode)
+	m.syncContextWindow(0)
 	return m
 }
 
@@ -523,21 +531,9 @@ func (m *model) handleMouseMsg(msg tea.Msg) (tea.Cmd, bool) {
 	mev := mm.Mouse()
 	switch mev.Button {
 	case tea.MouseWheelUp:
-		if m.helpOverlay != nil {
-			m.helpOverlay.scrollOffset -= 3
-			break
-		}
-		m.viewport.ScrollUp(3)
-		m.autoFollow = false
+		m.handleMouseWheel(-1)
 	case tea.MouseWheelDown:
-		if m.helpOverlay != nil {
-			m.helpOverlay.scrollOffset += 3
-			break
-		}
-		m.viewport.ScrollDown(3)
-		if m.viewport.AtBottom() {
-			m.autoFollow = true
-		}
+		m.handleMouseWheel(1)
 	case tea.MouseLeft:
 		switch mm.(type) {
 		case tea.MouseClickMsg:
@@ -611,6 +607,15 @@ func (m *model) handleChatStreamMsg(msg tea.Msg) (tea.Cmd, bool) {
 	return nil, false
 }
 
+// setAvailableModels updates the cached model list and refreshes m.ctxWindow
+// when it has not yet been resolved.
+func (m *model) setAvailableModels(models []tauchat.ChatModelRef) {
+	m.availableModels = models
+	if m.ctxWindow == 0 {
+		m.syncContextWindow(0)
+	}
+}
+
 // handleProviderMsg handles update-check and provider toggle/login results. Returns (cmd, true) when the message was handled.
 func (m *model) handleProviderMsg(msg tea.Msg) (tea.Cmd, bool) {
 	switch msg := msg.(type) {
@@ -631,7 +636,7 @@ func (m *model) handleProviderMsg(msg tea.Msg) (tea.Cmd, bool) {
 		if msg.err != nil {
 			line = fmt.Sprintf("%s %s, but model refresh failed: %s", msg.displayName, msg.action, msg.err.Error())
 		} else {
-			m.availableModels = msg.models
+			m.setAvailableModels(msg.models)
 			line = fmt.Sprintf("%s %s, models available: %d", msg.displayName, msg.action, len(msg.models))
 			if msg.warning != "" {
 				line += " (" + msg.warning + ")"
@@ -664,7 +669,7 @@ func (m *model) handleProviderMsg(msg tea.Msg) (tea.Cmd, bool) {
 			return nil, true
 		}
 		if len(msg.models) > 0 {
-			m.availableModels = msg.models
+			m.setAvailableModels(msg.models)
 			m.appendMessage("system", fmt.Sprintf("%s enabled, models available: %d", msg.displayName, len(msg.models)))
 		} else {
 			m.appendMessage("system", fmt.Sprintf("%s enabled", msg.displayName))
@@ -710,7 +715,7 @@ func (m *model) handleResultMsg(msg tea.Msg) (tea.Cmd, bool) {
 		if msg.err != nil {
 			return m.setNotification("refresh failed: " + msg.err.Error()), true
 		}
-		m.availableModels = msg.models
+		m.setAvailableModels(msg.models)
 		return m.setNotification(fmt.Sprintf("refreshed: %d models available", len(msg.models))), true
 
 	case tickMsg:
@@ -720,6 +725,9 @@ func (m *model) handleResultMsg(msg tea.Msg) (tea.Cmd, bool) {
 		m.sessionID = msg.sessionID
 		m.modelName = msg.modelName
 		m.provider = msg.provider
+		if m.ctxWindow == 0 {
+			m.syncContextWindow(0)
+		}
 		return nil, true
 
 	}
@@ -776,9 +784,7 @@ func (m *model) View() tea.View {
 	// activePrompt has no entry here at all: it renders as flow content via
 	// computeLayout/renderPrompt above, not as a floating compositor layer.
 	base := sb.String()
-	if pill := m.newOutputPillView(); pill != "" {
-		base = m.compositeNewOutputPill(base, pill, geom.viewportEndY)
-	}
+	base = m.compositeNewOutputPill(base, geom.viewportEndY)
 	if m.contextMenu != nil {
 		base = m.compositeContextMenu(base)
 	}
@@ -848,16 +854,31 @@ func (m *model) newOutputPillView() string {
 	return newOutputPillStyle.Render(fmt.Sprintf("▼ %d new · Ctrl+End", below))
 }
 
+// newOutputPillBounds computes the rendered pill and its screen coordinates on
+// viewportEndY. Shared by compositeNewOutputPill and computeLayout so rendering
+// and click hit-testing use the same bounds.
+func (m *model) newOutputPillBounds(viewportEndY int) (pill string, x, y, w int, ok bool) {
+	pill = m.newOutputPillView()
+	if pill == "" {
+		return "", 0, 0, 0, false
+	}
+	w = lipgloss.Width(pill)
+	if viewportEndY < 0 || w >= m.width {
+		return "", 0, 0, 0, false
+	}
+	x = m.width - w
+	y = min(viewportEndY, max(m.height-1, 0))
+	return pill, x, y, w, true
+}
+
 // compositeNewOutputPill stamps the pill over the viewport's last row, hard
 // against its right edge. Compositing (rather than reserving a line) keeps
 // it out of the layout maths that computeLayout and mouse hit-testing share.
-func (m *model) compositeNewOutputPill(base, pill string, viewportEndY int) string {
-	pillW := lipgloss.Width(pill)
-	if viewportEndY < 0 || pillW >= m.width {
+func (m *model) compositeNewOutputPill(base string, viewportEndY int) string {
+	pill, x, y, _, ok := m.newOutputPillBounds(viewportEndY)
+	if !ok {
 		return base
 	}
-	x := m.width - pillW
-	y := min(viewportEndY, max(m.height-1, 0))
 	compositor := lipgloss.NewCompositor(
 		lipgloss.NewLayer(base).X(0).Y(0),
 		lipgloss.NewLayer(pill).X(x).Y(y).Z(1),
@@ -865,6 +886,59 @@ func (m *model) compositeNewOutputPill(base, pill string, viewportEndY int) stri
 	canvas := lipgloss.NewCanvas(m.width, m.height)
 	canvas.Compose(compositor)
 	return canvas.Render()
+}
+
+// handleMouseWheel routes scroll wheel events to the topmost open overlay (or
+// the chat viewport when no overlay is open) so scrolling never leaks through
+// an active overlay to the chat history behind it.
+func (m *model) handleMouseWheel(dir int) {
+	if m.handleExclusiveOverlayWheel(dir) {
+		return
+	}
+	if m.handleCompletionsWheel(dir) {
+		return
+	}
+	if dir < 0 {
+		m.viewport.ScrollUp(3)
+		m.autoFollow = false
+		return
+	}
+	m.viewport.ScrollDown(3)
+	if m.viewport.AtBottom() {
+		m.autoFollow = true
+	}
+}
+
+func (m *model) handleExclusiveOverlayWheel(dir int) bool {
+	switch {
+	case m.helpOverlay != nil:
+		m.helpOverlay.scrollOffset += dir * 3
+	case m.diffViewer != nil:
+		scrollViewportByDir(&m.diffViewer.viewport, dir)
+	case m.childTranscriptViewer != nil:
+		scrollViewportByDir(&m.childTranscriptViewer.viewport, dir)
+	case m.sessionTreeOverlay != nil:
+		m.handleSessionTreeWheel(dir)
+	case m.contextMenu != nil:
+		if n := len(m.contextMenu.items); n > 0 {
+			m.contextMenu.selected = max(0, min(m.contextMenu.selected+dir, n-1))
+		}
+	case m.modeMenu != nil:
+		m.handleModeMenuWheel(dir)
+	case m.palette != nil:
+		m.palette.picker.MoveSelection(dir, len(m.paletteRows()))
+	default:
+		return false
+	}
+	return true
+}
+
+func scrollViewportByDir(vp *viewport.Model, dir int) {
+	if dir < 0 {
+		vp.ScrollUp(3)
+	} else {
+		vp.ScrollDown(3)
+	}
 }
 
 // startSessionsFetch and finishSessionsFetch centralize the
@@ -943,8 +1017,10 @@ func (m *model) computeLayout() layoutGeometry {
 	g.chromeStr = chromeStr
 	g.panelSepStr = panelSepStr
 	g.topPadding = topPadding
-	g.modeBadgeStartX, g.modeBadgeEndX = inputModeBadgeBounds(m.width, m.inputModeTitle())
+	g.modeBadgeStartX, g.modeBadgeEndX = inputModeBadgeBounds(m.width, m.inputModeBadgeTitle())
 	g.modelNameStartX, g.modelNameEndX = statusBarModelBounds(statusStr, m.modelName)
+	g.ctxPctStartX, g.ctxPctEndX = statusBarContextBounds(statusStr)
+	g.stopHintStartX, g.stopHintEndX = statusBarSegmentBounds(statusStr, "Ctrl+C Stop")
 	recordChromeGeometry(&g, chromeRender{
 		viewportHeight: viewportHeight,
 		toolsStr:       toolsStr,
@@ -953,6 +1029,12 @@ func (m *model) computeLayout() layoutGeometry {
 		notifyStr:      notifyStr,
 		inputStr:       inputStr,
 	})
+	g.newOutputPillY, g.newOutputPillStartX, g.newOutputPillEndX = -1, -1, -1
+	if _, px, py, pw, ok := m.newOutputPillBounds(g.viewportEndY); ok {
+		g.newOutputPillY = py
+		g.newOutputPillStartX = px
+		g.newOutputPillEndX = px + pw
+	}
 	return g
 }
 

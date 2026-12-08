@@ -47,27 +47,66 @@ func inputModeBadgeBounds(width int, title string) (startX, endX int) {
 	return 1, 1 + visibleWidth(" "+title+" ")
 }
 
-// statusBarModelBounds returns the half-open [startX, endX) display-cell span
-// of modelName inside the rendered status bar on row geom.statusY, using
+// statusBarSegmentBounds returns the half-open [startX, endX) display-cell span
+// of needle inside the rendered status bar on row geom.statusY, using
 // grapheme-aware visibleWidth so multi-byte glyphs (τ, ·, ↑, ↓) never skew
-// hit-testing. Returns (-1, -1) when modelName is absent or truncated.
-func statusBarModelBounds(statusStr, modelName string) (startX, endX int) {
-	if statusStr == "" || modelName == "" {
+// hit-testing. Matches on space/line boundaries and returns (-1, -1) when
+// needle is absent or truncated.
+func statusBarSegmentBounds(statusStr, needle string) (startX, endX int) {
+	if statusStr == "" || needle == "" {
 		return -1, -1
 	}
 	plain := stripANSI(statusStr)
 	searchEnd := len(plain)
-	for searchEnd >= len(modelName) {
-		idx := strings.LastIndex(plain[:searchEnd], modelName)
+	for searchEnd >= len(needle) {
+		idx := strings.LastIndex(plain[:searchEnd], needle)
 		if idx < 0 {
 			return -1, -1
 		}
 		leftOK := idx == 0 || plain[idx-1] == ' '
-		rightEnd := idx + len(modelName)
+		rightEnd := idx + len(needle)
 		rightOK := rightEnd == len(plain) || plain[rightEnd] == ' '
 		if leftOK && rightOK {
 			startX = visibleWidth(plain[:idx])
-			return startX, startX + visibleWidth(modelName)
+			return startX, startX + visibleWidth(needle)
+		}
+		searchEnd = idx
+	}
+	return -1, -1
+}
+
+// statusBarModelBounds returns the half-open [startX, endX) cell span of
+// modelName inside the rendered status bar, or (-1, -1) when absent.
+func statusBarModelBounds(statusStr, modelName string) (startX, endX int) {
+	return statusBarSegmentBounds(statusStr, modelName)
+}
+
+// statusBarContextBounds returns the half-open [startX, endX) cell span of the
+// "ctx N%" segment inside the rendered status bar, or (-1, -1) when absent.
+func statusBarContextBounds(statusStr string) (startX, endX int) {
+	if statusStr == "" {
+		return -1, -1
+	}
+	plain := stripANSI(statusStr)
+	const prefix = "ctx "
+	searchEnd := len(plain)
+	for searchEnd >= len(prefix) {
+		idx := strings.LastIndex(plain[:searchEnd], prefix)
+		if idx < 0 {
+			return -1, -1
+		}
+		if idx == 0 || plain[idx-1] == ' ' {
+			rest := plain[idx+len(prefix):]
+			endOff := strings.IndexByte(rest, ' ')
+			if endOff < 0 {
+				endOff = len(rest)
+			}
+			pctPart := rest[:endOff]
+			if len(pctPart) >= 2 && pctPart[len(pctPart)-1] == '%' {
+				seg := plain[idx : idx+len(prefix)+endOff]
+				startX = visibleWidth(plain[:idx])
+				return startX, startX + visibleWidth(seg)
+			}
 		}
 		searchEnd = idx
 	}
@@ -193,6 +232,16 @@ func (m *model) compositeModeMenu(base string, anchorX, anchorY int) string {
 	canvas := lipgloss.NewCanvas(m.width, m.height)
 	canvas.Compose(compositor)
 	return canvas.Render()
+}
+
+// handleModeMenuWheel moves the mode popover selection by dir, clamped to
+// [0, len(items)-1].
+func (m *model) handleModeMenuWheel(dir int) {
+	n := len(m.modeMenu.items)
+	if n == 0 {
+		return
+	}
+	m.modeMenu.selected = max(0, min(m.modeMenu.selected+dir, n-1))
 }
 
 // handleModeMenuKey handles keyboard navigation while the mode popover is open.

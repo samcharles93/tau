@@ -294,16 +294,26 @@ func scrollWindow(selected, n, window int) (start, end int) {
 // must always be readable in full, not just the ones short enough to fit
 // the shared column.
 func renderCompletions(rows []compRow, selected, width int) string {
+	lines, _ := renderCompletionsLines(rows, selected, width)
+	return strings.Join(lines, "\n")
+}
+
+// renderCompletionsLines renders the visible completion rows and returns a
+// parallel rowForLine slice mapping each rendered line back to its index in
+// rows (-1 for group headers and overflow indicators). Shared by
+// renderCompletions and listPicker.renderLayout so palette click hit-testing
+// matches rendered rows directly.
+func renderCompletionsLines(rows []compRow, selected, width int) (out []string, rowForLine []int) {
 	start, end := scrollWindow(selected, len(rows), 10)
 
 	descCol := completionDescColumn(rows)
 
-	var out []string
 	lastGroup := ""
 	for i := start; i < end; i++ {
 		row := rows[i]
 		if row.group != lastGroup {
 			out = append(out, compTitleStyle.Render(row.group))
+			rowForLine = append(rowForLine, -1)
 			lastGroup = row.group
 		}
 		var overflow []string
@@ -317,16 +327,23 @@ func renderCompletions(rows []compRow, selected, width int) string {
 			rowWithoutDesc := row
 			rowWithoutDesc.Description = ""
 			out = append(out, renderCompletionRow(rowWithoutDesc, true, descCol))
+			rowForLine = append(rowForLine, i)
 			out = append(out, overflow...)
+			for range overflow {
+				rowForLine = append(rowForLine, i)
+			}
 		} else {
 			out = append(out, renderCompletionRow(row, i == selected, descCol))
+			rowForLine = append(rowForLine, i)
 		}
 	}
 	if start > 0 {
 		out = append([]string{compMoreStyle.Render(fmt.Sprintf("  ↑ %d more", start))}, out...)
+		rowForLine = append([]int{-1}, rowForLine...)
 	}
 	if remaining := len(rows) - end; remaining > 0 {
 		out = append(out, compMoreStyle.Render(fmt.Sprintf("  ↓ %d more", remaining)))
+		rowForLine = append(rowForLine, -1)
 	}
 
 	if width > 0 {
@@ -334,7 +351,7 @@ func renderCompletions(rows []compRow, selected, width int) string {
 			out[i] = truncateANSIToWidth(out[i], width, "…")
 		}
 	}
-	return strings.Join(out, "\n")
+	return out, rowForLine
 }
 
 // renderSelectedDescriptionOverflow returns extra wrapped lines carrying a
