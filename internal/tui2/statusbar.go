@@ -253,6 +253,14 @@ func (m *model) statusBarSegments() (left, right []statusSeg) {
 	// the last thing that should ever disappear.
 	left = []statusSeg{{Text: "τ", Prio: prioTransient}}
 
+	// Completion acknowledgment (#251): a turn that just finished shows what
+	// it cost in wall-clock time before settling back to Ready, so the busy
+	// label has somewhere to go instead of blinking out. Error and cancel
+	// paths never set doneFrames, so they keep their own terminal labels.
+	if left, right, ok := m.doneAcknowledgmentSegs(left); ok {
+		return left, right
+	}
+
 	switch m.agentState {
 	case agentThinking:
 		left = append(left, statusSeg{
@@ -330,6 +338,41 @@ func (m *model) statusBarSegments() (left, right []statusSeg) {
 		right = append(right, m.sessionTokenSegs()...)
 	}
 	return left, right
+}
+
+// doneAcknowledgmentSegs returns the completion acknowledgment's segment
+// groups when one is showing (#251): "✓ Done in 4s" on the left, the full
+// idle-side identity and usage picture on the right. ok is false when no
+// acknowledgment is live, leaving the caller to render its normal state.
+func (m *model) doneAcknowledgmentSegs(left []statusSeg) (outLeft, right []statusSeg, ok bool) {
+	if m.doneFrames == 0 || m.agentState != agentReady {
+		return nil, nil, false
+	}
+	left = append(left, statusSeg{
+		Text:  "✓ Done in " + formatTurnElapsed(m.turnDuration),
+		Style: func(s string) string { return termkit.FgOnly(s, theme.ToneSuccess) },
+		Prio:  prioTransient,
+	})
+	right = append(right, m.identitySegs(true)...)
+	right = append(right, m.sessionTokenSegs()...)
+	return left, right, true
+}
+
+// formatTurnElapsed renders a finished turn's duration with one decimal
+// place under ten seconds, then falls back to formatElapsed's compact form.
+// Whole seconds alone would report a half-second turn as "Done in 0s", which
+// reads as a broken stopwatch rather than a fast answer. Sub-second digits
+// are truncated, never rounded up, so the summary never claims more time
+// than the turn took.
+func formatTurnElapsed(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	if d < 10*time.Second {
+		tenths := d.Milliseconds() / 100
+		return fmt.Sprintf("%d.%ds", tenths/10, tenths%10)
+	}
+	return formatElapsed(d)
 }
 
 // --- formatters ------------------------------------------------------------

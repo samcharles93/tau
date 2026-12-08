@@ -3,6 +3,8 @@ package tui2
 import (
 	"strconv"
 	"time"
+
+	tea "charm.land/bubbletea/v2"
 )
 
 // This file holds the "living" presentation touches that keep tui2 from
@@ -11,6 +13,51 @@ import (
 // the per-state glyphs for tool rows. All of it is driven off the existing
 // 80ms spinner tick (see model.spinnerFrame) - no goroutines, no extra
 // timers - so it composes through Bubbletea's normal Update/View flow.
+
+// startTick arms the shared 80ms animation tick unless a chain is already
+// live, so every animation source (turn progress, tool flash, completion
+// acknowledgment) rides a single chain instead of piling up parallel ones
+// that would double-step the frame counter.
+func (m *model) startTick() tea.Cmd {
+	if m.tickRunning {
+		return nil
+	}
+	m.tickRunning = true
+	return spinTick()
+}
+
+// animating reports whether anything on screen is still moving, so tickMsg
+// knows whether to keep the chain alive.
+func (m *model) animating() bool {
+	return m.inResponse() || m.flashFrames > 0 || m.doneFrames > 0
+}
+
+// toolFlashTicks is how many 80ms ticks a tool-row highlight flash lasts:
+// long enough to register as acknowledgment (~240ms), short enough not to
+// feel like a state change of its own.
+const toolFlashTicks = 3
+
+// flashTool marks id as the tool row to highlight for toolFlashTicks ticks,
+// acknowledging a focus change or expand/collapse that otherwise renders as
+// an instant, silent swap (#252). Returns the Cmd that keeps the shared tick
+// running for the flash's lifetime.
+func (m *model) flashTool(id string) tea.Cmd {
+	if id == "" {
+		return nil
+	}
+	m.flashToolID = id
+	m.flashFrames = toolFlashTicks
+	return m.startTick()
+}
+
+// toolFlashing reports whether id's row should currently render flashed.
+func (m *model) toolFlashing(id string) bool {
+	return m.flashFrames > 0 && m.flashToolID == id
+}
+
+// doneTicks is how many 80ms ticks the status bar's completion
+// acknowledgment stays up (~2s) before settling back to Ready (#251).
+const doneTicks = 25
 
 // thinkingDotFrames are the three animation frames for the working indicator:
 // a single dot, two dots, three dots, then repeat.

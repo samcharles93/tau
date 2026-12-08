@@ -306,7 +306,7 @@ func renderInputLineRows(m *model, lines [][]rune, i int, ln []rune, curLine, cu
 		if hasCursor {
 			cursorRow = len(rows)
 		}
-		rows = append(rows, renderInputChunkRow(ln, chunk, rowPrefix, spans, hasCursor, curCol, lineHasSel, selLo, selHi))
+		rows = append(rows, renderInputChunkRow(ln, chunk, rowPrefix, spans, m.cursorStyle(), hasCursor, curCol, lineHasSel, selLo, selHi))
 	}
 	return rows, cursorRow
 }
@@ -408,14 +408,14 @@ func wrapInputLine(ln []rune, maxWidth int) []inputLineChunk {
 // renderInputChunkRow renders one wrapped chunk of the input buffer as a
 // single body row, splitting at placeholder spans so "[Image #N]" tokens can
 // be styled distinctly from the surrounding text (see attachments.go).
-func renderInputChunkRow(ln []rune, chunk inputLineChunk, rowPrefix string, spans []placeholderSpan, hasCursor bool, curCol int, lineHasSel bool, selLo, selHi int) string {
+func renderInputChunkRow(ln []rune, chunk inputLineChunk, rowPrefix string, spans []placeholderSpan, cursorSt lipgloss.Style, hasCursor bool, curCol int, lineHasSel bool, selLo, selHi int) string {
 	segs := splitBySpans(chunk.start, chunk.end, spans)
 	if len(segs) == 1 && !segs[0].placeholder {
 		switch {
 		case !hasCursor && !lineHasSel:
 			return rowPrefix + inputStyle.Render(string(ln[chunk.start:chunk.end]))
 		default:
-			return rowPrefix + renderInputChunk(ln, chunk.start, chunk.end, inputStyle, hasCursor, curCol, lineHasSel, selLo, selHi)
+			return rowPrefix + renderInputChunk(ln, chunk.start, chunk.end, inputStyle, cursorSt, hasCursor, curCol, lineHasSel, selLo, selHi)
 		}
 	}
 	var sb strings.Builder
@@ -429,7 +429,7 @@ func renderInputChunkRow(ln []rune, chunk inputLineChunk, rowPrefix string, span
 		case !hasCursor && !lineHasSel:
 			sb.WriteString(st.Render(string(ln[seg.start:seg.end])))
 		default:
-			sb.WriteString(renderInputChunk(ln, seg.start, seg.end, st, hasCursor, curCol, lineHasSel, selLo, selHi))
+			sb.WriteString(renderInputChunk(ln, seg.start, seg.end, st, cursorSt, hasCursor, curCol, lineHasSel, selLo, selHi))
 		}
 	}
 	return sb.String()
@@ -603,6 +603,16 @@ func renderInputBoxLine(innerWidth int, line string) string {
 	return inputBoxStyle.Render("│") + padVisible(line, innerWidth) + inputBoxStyle.Render("│")
 }
 
+// cursorStyle is the composer's cursor style: a filled block while the
+// terminal window has focus, an outline-ish underline while it's blurred
+// (#250). See inputCursorStyle/inputCursorBlurredStyle.
+func (m *model) cursorStyle() lipgloss.Style {
+	if m.focused {
+		return inputCursorStyle
+	}
+	return inputCursorBlurredStyle
+}
+
 // renderInputChunk renders ln[chunkStart:chunkEnd], applying the block
 // cursor (if hasCursor and cursorCol falls within this chunk, or sits
 // exactly at chunkEnd - a cursor past the chunk's last rune still
@@ -610,13 +620,14 @@ func renderInputBoxLine(innerWidth int, line string) string {
 // reverse-video selection highlight for [selLo,selHi) - both absolute rune
 // indices into the full ln, matching curCol's own convention. The cursor's
 // own highlight takes visual priority over selection for the one rune it
-// lands on.
-func renderInputChunk(ln []rune, chunkStart, chunkEnd int, st lipgloss.Style, hasCursor bool, cursorCol int, hasSel bool, selLo, selHi int) string {
+// lands on. cursorSt is the cursor's style (see cursorStyle), so a blurred
+// window can render it differently.
+func renderInputChunk(ln []rune, chunkStart, chunkEnd int, st, cursorSt lipgloss.Style, hasCursor bool, cursorCol int, hasSel bool, selLo, selHi int) string {
 	var b strings.Builder
 	for p := chunkStart; p < chunkEnd; p++ {
 		switch {
 		case hasCursor && p == cursorCol:
-			b.WriteString(inputCursorStyle.Render(string(ln[p])))
+			b.WriteString(cursorSt.Render(string(ln[p])))
 		case hasSel && p >= selLo && p < selHi:
 			b.WriteString("\x1b[7m")
 			b.WriteString(st.Render(string(ln[p])))
@@ -626,7 +637,7 @@ func renderInputChunk(ln []rune, chunkStart, chunkEnd int, st lipgloss.Style, ha
 		}
 	}
 	if hasCursor && cursorCol == chunkEnd && cursorCol >= chunkStart {
-		b.WriteString(inputCursorStyle.Render(" "))
+		b.WriteString(cursorSt.Render(" "))
 	}
 	return b.String()
 }

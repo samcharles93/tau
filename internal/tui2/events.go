@@ -59,7 +59,9 @@ func (m *model) handleTurnEvent(evt tauchat.ChatEvent) (tea.Cmd, bool) {
 		m.toolGroupCollapsed = m.toolCallsDefaultCollapsed
 		m.spinnerFrame = 0
 		m.agentState = agentThinking
-		return spinTick(), true
+		m.turnStartedAt = time.Now()
+		m.doneFrames = 0
+		return m.startTick(), true
 
 	case tauchat.ChatResponseDeltaEvent:
 		// New text after a tool-calling batch means that batch is over -
@@ -96,9 +98,17 @@ func (m *model) handleTurnEvent(evt tauchat.ChatEvent) (tea.Cmd, bool) {
 	case tauchat.ChatResponseCompletedEvent:
 		content := m.finalizeResponse(lastAssistantMessageID(e.State))
 		m.agentState = agentReady
+		// Freeze the turn's duration and raise the brief "Done in Xs"
+		// acknowledgment, so completion has a visible transition instead of
+		// the busy label just vanishing (#251).
+		if !m.turnStartedAt.IsZero() {
+			m.turnDuration = time.Since(m.turnStartedAt)
+			m.turnStartedAt = time.Time{}
+			m.doneFrames = doneTicks
+		}
 		// noopCmd guarantees a non-nil Batch even when there's no queued turn
 		// to drain and no desktop notification to fire.
-		cmds := []tea.Cmd{noopCmd, m.drainTurnQueue()}
+		cmds := []tea.Cmd{noopCmd, m.drainTurnQueue(), m.startTick()}
 		// Only nudge the user via desktop notification when they've
 		// actually looked away - while focused, the response already
 		// streamed onto their screen. Matches internal/tui/inline_events.go.
@@ -111,6 +121,7 @@ func (m *model) handleTurnEvent(evt tauchat.ChatEvent) (tea.Cmd, bool) {
 		m.flushInterruptedTurn("chat request cancelled")
 		m.steering = false
 		m.agentState = agentCancelled
+		m.turnStartedAt = time.Time{}
 		return m.drainTurnQueue(), true
 
 	case tauchat.InteractivePromptRequestedEvent:
@@ -138,34 +149,7 @@ func (m *model) handleToolEvent(evt tauchat.ChatEvent) (tea.Cmd, bool) {
 		m.agentState = agentRunningTool
 
 	case tauchat.ChatToolExecutionCompletedEvent:
-		m.adoptToolCallID(e.CallID, e.ToolName)
-		status := "done"
-		if e.IsError {
-			status = "error"
-		}
-		m.setToolStatus(e.CallID, status)
-		if e.ResultSummary != "" || e.Details != nil {
-			m.finalizeToolResult(e.CallID, e.ResultSummary, e.Details)
-		}
-		// Extract child agent terminal state from the agent tool result.
-		if e.ToolName == "agent" && e.Details != nil {
-			if child, ok := extractChildAgentResult(e.Details); ok {
-				m.childAgents[e.CallID] = child
-				m.recordChildAgentOrder(e.CallID)
-			}
-		}
-		if m.bashCallID != "" && e.CallID == m.bashCallID {
-			m.bashRunning = false
-			m.bashCallID = ""
-		}
-		// Show a neutral processing state once every tool in this batch has
-		// settled. A later reasoning delta transitions explicitly to Thinking;
-		// tool completion alone is not evidence that the model is reasoning.
-		// a still-running sibling call means the status bar should keep
-		// showing "Running <tool>", not flicker to Thinking and back.
-		if !m.anyToolRunning() {
-			m.agentState = agentProcessing
-		}
+		m.handleToolCompleted(e)
 
 	case tauchat.ChatToolOutputEvent:
 		m.setToolResult(e.CallID, e.Chunk)
@@ -173,6 +157,51 @@ func (m *model) handleToolEvent(evt tauchat.ChatEvent) (tea.Cmd, bool) {
 
 	}
 	return nil, false
+}
+
+// handleToolCompleted applies a finished tool call: its terminal status and
+// result, child-agent state for the agent tool, whether it was the user's own
+// "!" bash command, and the status-bar state the batch settles into.
+func (m *model) handleToolCompleted(e tauchat.ChatToolExecutionCompletedEvent) {
+	m.adoptToolCallID(e.CallID, e.ToolName)
+	status := "done"
+	if e.IsError {
+		status = "error"
+	}
+	m.setToolStatus(e.CallID, status)
+	if e.ResultSummary != "" || e.Details != nil {
+		m.finalizeToolResult(e.CallID, e.ResultSummary, e.Details)
+	}
+	// Extract child agent terminal state from the agent tool result.
+	if e.ToolName == "agent" && e.Details != nil {
+		if child, ok := extractChildAgentResult(e.Details); ok {
+			m.childAgents[e.CallID] = child
+			m.recordChildAgentOrder(e.CallID)
+		}
+	}
+	bashOnly := false
+	if m.bashCallID != "" && e.CallID == m.bashCallID {
+		m.bashRunning = false
+		m.bashCallID = ""
+		// A "!" command runs outside the turn loop, so no
+		// ChatResponseCompletedEvent ever follows to clear the busy state
+		// its started event raised - without this the bar sits on
+		// "Processing · Ctrl+C Stop" forever after every bash command.
+		// turnStartedAt is only set while a real turn is in flight, so a
+		// bash call inside one keeps the normal processing state.
+		bashOnly = m.turnStartedAt.IsZero()
+	}
+	// Show a neutral processing state once every tool in this batch has
+	// settled. A later reasoning delta transitions explicitly to Thinking;
+	// tool completion alone is not evidence that the model is reasoning.
+	// a still-running sibling call means the status bar should keep
+	// showing "Running <tool>", not flicker to Thinking and back.
+	switch {
+	case bashOnly:
+		m.agentState = agentReady
+	case !m.anyToolRunning():
+		m.agentState = agentProcessing
+	}
 }
 
 // handleStatusEvent handles the runtime errors and chat notifications. Returns (cmd, true) when the event was handled.
@@ -219,6 +248,7 @@ func (m *model) handleStatusEvent(evt tauchat.ChatEvent) (tea.Cmd, bool) {
 		// otherwise flood scrollback and bury the prompt (N-something).
 		msg := truncateErrorText(e.Message)
 		m.agentState = agentError
+		m.turnStartedAt = time.Time{}
 		cmd := m.setNotificationWithLevel(msg, notify.LevelError, notificationClearDelay)
 		if !hadLoneTool {
 			m.appendMessage("system", "✗ "+msg)

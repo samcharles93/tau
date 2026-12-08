@@ -228,7 +228,7 @@ func (m *model) dispatchVerticalKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 			m.recallHistory(-1)
 			// No history to recall - navigate tool focus.
 			if m.shouldNavigateTools() {
-				m.focusNextTool(-1)
+				return m.focusNextTool(-1), true
 			}
 			return nil, true
 		}
@@ -238,7 +238,7 @@ func (m *model) dispatchVerticalKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 		if m.atLastLineEnd() {
 			m.recallHistory(1)
 			if m.shouldNavigateTools() {
-				m.focusNextTool(1)
+				return m.focusNextTool(1), true
 			}
 			return nil, true
 		}
@@ -260,10 +260,11 @@ func (m *model) dispatchToggleKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 		// Phase 1: when not in response, no prompt, and input empty, Tab
 		// navigates tool focus among completed tools.
 		if m.shouldNavigateTools() {
-			m.focusNextTool(1)
+			cmd := m.focusNextTool(1)
 			if m.focusedTool == -1 {
 				m.focusNextChild(1)
 			}
+			return cmd, true
 		}
 		return nil, true
 	case "shift+tab":
