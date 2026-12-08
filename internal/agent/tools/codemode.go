@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/samcharles93/tau/internal/codemode"
+	"github.com/samcharles93/ai-sdk/codemode"
 )
 
 // CodemodeDetails is carried in Result.Details by the codemode tool, so a
