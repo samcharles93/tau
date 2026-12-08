@@ -29,7 +29,8 @@ func (m *model) startTick() tea.Cmd {
 // animating reports whether anything on screen is still moving, so tickMsg
 // knows whether to keep the chain alive.
 func (m *model) animating() bool {
-	return m.inResponse() || m.flashFrames > 0 || m.doneFrames > 0
+	return m.inResponse() || m.flashFrames > 0 || m.doneFrames > 0 ||
+		(m.settingsOverlay != nil && m.settingsOverlay.flashFrames > 0)
 }
 
 // toolFlashTicks is how many 80ms ticks a tool-row highlight flash lasts:

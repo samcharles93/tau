@@ -37,6 +37,7 @@ func Run(
 	availableModels []tauchat.ChatModelRef,
 	refresh func(context.Context) ([]tauchat.ChatModelRef, error),
 	updateFn func(ctx context.Context, install bool) (string, bool, error),
+	settings tauchat.SettingsController,
 	reasoningMode string,
 	reasoningEffort string,
 	toolCallsDefaultCollapsed bool,
@@ -82,6 +83,7 @@ func Run(
 	}
 
 	m := newModel(ctx, runtime, chatSub, sessionID, modelName, provider, availableModels, refresh, updateFn, reasoningMode, reasoningEffort, toolCallsDefaultCollapsed, tracker, debug)
+	m.settings = settings
 
 	// Derive the colour profile from the environment rather than letting Bubble
 	// Tea auto-detect it with OSC 10/11 queries. Those query responses can leak

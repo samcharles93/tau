@@ -125,6 +125,11 @@ func utilitySlashCommands() []slashEntry {
 			description: "show how the context window is used (system prompt, tools, messages)",
 			run:         (*model).cmdContext,
 		},
+		{
+			name: "settings", aliases: []string{"prefs"},
+			description: "open interactive settings overlay",
+			run:         (*model).cmdSettings,
+		},
 	}
 }
 

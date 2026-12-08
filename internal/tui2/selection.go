@@ -100,6 +100,7 @@ func (g layoutGeometry) hitNewOutputPill(x, y int) bool {
 
 func (m *model) hasExclusiveOverlayOpen() bool {
 	return m.helpOverlay != nil ||
+		m.settingsOverlay != nil ||
 		m.diffViewer != nil ||
 		m.childTranscriptViewer != nil ||
 		m.sessionTreeOverlay != nil ||
@@ -112,6 +113,8 @@ func (m *model) handleOverlayMousePress(x, y int) (tea.Cmd, bool) {
 	switch {
 	case m.helpOverlay != nil:
 		return m.handleHelpOverlayClick(x, y), true
+	case m.settingsOverlay != nil:
+		return m.handleSettingsClick(x, y), true
 	case m.diffViewer != nil:
 		return m.handleDiffViewerClick(x, y), true
 	case m.childTranscriptViewer != nil:

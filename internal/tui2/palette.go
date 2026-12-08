@@ -161,29 +161,35 @@ func (m *model) acceptPaletteRow(row compRow) tea.Cmd {
 		}
 		return m.cmdProvider(strings.TrimSpace(providerAction + " " + row.Word))
 	case paletteCommands:
-		if entry, ok := slashIndex[row.Word]; ok {
-			switch entry.name {
-			case "model":
-				return m.openModelPalette()
-			case "provider":
-				return m.openProviderPalette("")
-			}
-			if entry.isAgent && entry.modeSwitch {
-				m.inputModeCommand = entry.name
-				return nil
-			}
-		}
-		m.input = "/" + row.Word + " "
-		m.inputCursor = utf8.RuneCountInString(m.input)
-		if row.RequiresArg {
-			m.compDismissed = false
-			m.compSelected = 0
-			return nil
-		}
-		return m.submitInput()
+		return m.acceptPaletteCommand(row)
 	default:
 		return nil
 	}
+}
+
+func (m *model) acceptPaletteCommand(row compRow) tea.Cmd {
+	if entry, ok := slashIndex[row.Word]; ok {
+		switch entry.name {
+		case "model":
+			return m.openModelPalette()
+		case "provider":
+			return m.openProviderPalette("")
+		case "settings":
+			return m.cmdSettings("")
+		}
+		if entry.isAgent && entry.modeSwitch {
+			m.inputModeCommand = entry.name
+			return nil
+		}
+	}
+	m.input = "/" + row.Word + " "
+	m.inputCursor = utf8.RuneCountInString(m.input)
+	if row.RequiresArg {
+		m.compDismissed = false
+		m.compSelected = 0
+		return nil
+	}
+	return m.submitInput()
 }
 
 // maybeOpenInputPalette promotes picker-backed slash-command scaffolds into

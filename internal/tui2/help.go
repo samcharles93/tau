@@ -69,6 +69,7 @@ var helpSections = []helpSection{
 			{"Ctrl+P", "open the command palette"},
 			{"Ctrl+L", "open the model picker"},
 			{"Ctrl+O", "open the session navigator"},
+			{"/settings", "open interactive settings overlay"},
 		},
 	},
 	{

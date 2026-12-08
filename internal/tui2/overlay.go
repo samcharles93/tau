@@ -20,6 +20,7 @@ type overlayID int
 const (
 	overlayPrompt overlayID = iota
 	overlayHelp
+	overlaySettings
 	overlayDiff
 	overlayChildTranscript
 	overlaySessionTree
@@ -67,6 +68,7 @@ func (m *model) overlayPrecedence() []overlaySlot {
 	return []overlaySlot{
 		{overlayPrompt, promptOverlay{m}, true},
 		{overlayHelp, helpOverlay{m}, true},
+		{overlaySettings, settingsOverlay{m}, true},
 		{overlayDiff, diffOverlay{m}, true},
 		{overlayChildTranscript, childTranscriptOverlay{m}, true},
 		{overlaySessionTree, sessionTreeOverlay{m}, true},
@@ -128,6 +130,16 @@ func (o helpOverlay) handleKey(m *model, msg tea.KeyPressMsg) (tea.Cmd, bool) {
 }
 
 func (o helpOverlay) close(m *model) { m.helpOverlay = nil }
+
+type settingsOverlay struct{ m *model }
+
+func (o settingsOverlay) active() bool { return o.m.settingsOverlay != nil }
+
+func (o settingsOverlay) handleKey(m *model, msg tea.KeyPressMsg) (tea.Cmd, bool) {
+	return m.handleSettingsKey(msg), true
+}
+
+func (o settingsOverlay) close(m *model) { m.settingsOverlay = nil }
 
 type diffOverlay struct{ m *model }
 

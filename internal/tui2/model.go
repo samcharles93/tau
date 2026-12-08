@@ -106,6 +106,9 @@ type model struct {
 	// history the way a permanently-appended box would.
 	helpOverlay *helpOverlayState
 
+	// settingsOverlay is the currently open /settings overlay, or nil if none.
+	settingsOverlay *settingsOverlayState
+
 	// Input state. input may contain embedded '\n' (Shift+Enter/Ctrl+J
 	// inserts a newline rather than submitting) - inputCursor is a rune
 	// index into it, 0..len([]rune(input)). Editing/navigation mirror
@@ -192,6 +195,7 @@ type model struct {
 	// the line to show, and whether a restart is now pending. Nil disables the
 	// command.
 	updateFn        func(ctx context.Context, install bool) (string, bool, error)
+	settings        tauchat.SettingsController
 	showReasoning   bool // reasoning is shown at all (peek or full)
 	reasoningPeek   bool // peek mode: live tail only, committed blocks collapsed
 	peekExpanded    bool // Ctrl+R widened the live peek to the full trace for this turn
@@ -718,6 +722,12 @@ func (m *model) handleResultMsg(msg tea.Msg) (tea.Cmd, bool) {
 		m.setAvailableModels(msg.models)
 		return m.setNotification(fmt.Sprintf("refreshed: %d models available", len(msg.models))), true
 
+	case settingsLoadedMsg:
+		return m.handleSettingsLoadedMsg(msg), true
+
+	case settingsSavedMsg:
+		return m.handleSettingsSavedMsg(msg), true
+
 	case tickMsg:
 		return m.handleTickMsg(), true
 
@@ -752,6 +762,9 @@ func (m *model) handleTickMsg() tea.Cmd {
 	}
 	if m.doneFrames > 0 {
 		m.doneFrames--
+	}
+	if m.settingsOverlay != nil && m.settingsOverlay.flashFrames > 0 {
+		m.settingsOverlay.flashFrames--
 	}
 	if m.animating() {
 		return spinTick()
@@ -799,6 +812,9 @@ func (m *model) View() tea.View {
 	}
 	if m.helpOverlay != nil {
 		base = m.compositeHelpOverlay(base)
+	}
+	if m.settingsOverlay != nil {
+		base = m.compositeSettingsOverlay(base)
 	}
 	if m.palette != nil {
 		base = m.compositePaletteOverlay(base)
@@ -913,6 +929,8 @@ func (m *model) handleExclusiveOverlayWheel(dir int) bool {
 	switch {
 	case m.helpOverlay != nil:
 		m.helpOverlay.scrollOffset += dir * 3
+	case m.settingsOverlay != nil:
+		m.handleSettingsWheel(dir)
 	case m.diffViewer != nil:
 		scrollViewportByDir(&m.diffViewer.viewport, dir)
 	case m.childTranscriptViewer != nil:
