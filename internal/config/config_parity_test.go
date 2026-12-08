@@ -300,6 +300,9 @@ enabled: true
 threshold_ratio: 0.8
 targetRatio: 0.25
 model: compact-model
+reserve_tokens: 8192
+modelOverrides:
+  provider/model: 4096
 `), &ac)
 	if err != nil {
 		t.Fatalf("Unmarshal() error = %v", err)
@@ -310,6 +313,12 @@ model: compact-model
 	checkStr(t, "model", ac.Model, "compact-model")
 	if !ac.enabledSet {
 		t.Error("enabledSet should be true after explicit YAML enabled: true")
+	}
+	if !ac.reserveTokensSet {
+		t.Error("reserveTokensSet should be true after explicit YAML reserve_tokens")
+	}
+	if got := ac.ModelOverrides["provider/model"]; got != 4096 {
+		t.Errorf("modelOverrides[provider/model] = %d, want 4096", got)
 	}
 	assertAllExportedYAMLFieldsNonZero(t, ac)
 }

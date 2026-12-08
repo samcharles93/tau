@@ -155,6 +155,11 @@ type coordinatorSession struct {
 	// the static system prompt/tool schemas alone leave no room for
 	// compaction to help, so the warning isn't repeated on every turn.
 	autoCompactFutileWarned bool
+
+	// autoCompactReserveWarned is the same guard for a configured reserve at
+	// or above the session model's context window, which leaves the reserve
+	// trigger no threshold to fire at.
+	autoCompactReserveWarned bool
 }
 
 // CoordinatorConfig holds the dependencies for creating a Coordinator.
