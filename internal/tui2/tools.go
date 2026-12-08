@@ -1037,7 +1037,7 @@ func (m *model) renderExpandedToolBox(t toolState, width int, focused bool, chil
 		BorderForeground(themeHex(theme.SecondaryColor)).
 		Width(innerWidth).
 		Padding(toolBoxPadTopBottom, toolBoxPadLeftRight)
-	innerContent := m.toolResultInnerContent(t.result, innerWidth)
+	innerContent := m.toolResultInnerContent(codemodeResultText(t), innerWidth)
 	// Render inner box and append each line to body.
 	innerRendered := innerStyle.Render(strings.TrimRight(innerContent, "\n"))
 	for line := range strings.SplitSeq(innerRendered, "\n") {
@@ -1117,9 +1117,31 @@ func renderCompactToolBox(t toolState, childBlock string, boxStyle lipgloss.Styl
 	return boxStyle.Render(content)
 }
 
+// codemodeResultText is the result text with the script and call list
+// prepended, so the expanded box shows what ran before what came back.
+func codemodeResultText(t toolState) string {
+	if t.name != "codemode" {
+		return t.result
+	}
+	details, ok := codemodeDetailsOf(t.details)
+	if !ok {
+		return t.result
+	}
+	lines := codemodeBody(details)
+	if len(lines) == 0 {
+		return t.result
+	}
+	return strings.Join(lines, "\n") + "\n\n" + t.result
+}
+
 func compactToolDetail(t toolState) string {
 	if len(t.tailLines) > 0 && (t.status == "pending" || t.status == "running") {
 		return t.tailLines[len(t.tailLines)-1]
+	}
+	if details, ok := codemodeDetailsOf(t.details); ok {
+		if rollup := codemodeRollup(details); rollup != "" {
+			return rollup
+		}
 	}
 	if t.result != "" {
 		const resultLimit = 60
