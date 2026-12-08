@@ -244,9 +244,9 @@ func (m *model) handleMouseRelease() tea.Cmd {
 		// handled here before falling back to the shared copy path for an
 		// actual drag.
 		if !m.toolsSel.dragging {
-			m.toggleToolBoxAtY(m.toolsSel.anchor)
+			cmd := m.toggleToolBoxAtY(m.toolsSel.anchor)
 			m.toolsSel.clear()
-			return nil
+			return cmd
 		}
 		return m.finalizeSelection(&m.toolsSel, m.toolsSelectionText, "line")
 	}

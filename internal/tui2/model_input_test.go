@@ -851,7 +851,7 @@ func TestRenderInputAreaFitsWithoutClipping(t *testing.T) {
 
 func TestRenderInputChunkCursorOverCharacter(t *testing.T) {
 	ln := []rune("hello")
-	out := stripANSI(renderInputChunk(ln, 0, len(ln), inputStyle, true, 2, false, 0, 0))
+	out := stripANSI(renderInputChunk(ln, 0, len(ln), inputStyle, inputCursorStyle, true, 2, false, 0, 0))
 	if out != "hello" {
 		t.Fatalf("cursor over character = %q, want %q", out, "hello")
 	}
@@ -859,7 +859,7 @@ func TestRenderInputChunkCursorOverCharacter(t *testing.T) {
 
 func TestRenderInputChunkCursorAtEnd(t *testing.T) {
 	ln := []rune("hi")
-	out := stripANSI(renderInputChunk(ln, 0, len(ln), inputStyle, true, 2, false, 0, 0))
+	out := stripANSI(renderInputChunk(ln, 0, len(ln), inputStyle, inputCursorStyle, true, 2, false, 0, 0))
 	if out != "hi " {
 		t.Fatalf("cursor at end = %q, want 'hi '", out)
 	}
@@ -867,7 +867,7 @@ func TestRenderInputChunkCursorAtEnd(t *testing.T) {
 
 func TestRenderInputChunkCursorAtStart(t *testing.T) {
 	ln := []rune("abc")
-	out := stripANSI(renderInputChunk(ln, 0, len(ln), inputStyle, true, 0, false, 0, 0))
+	out := stripANSI(renderInputChunk(ln, 0, len(ln), inputStyle, inputCursorStyle, true, 0, false, 0, 0))
 	if out != "abc" {
 		t.Fatalf("cursor at start = %q, want 'abc'", out)
 	}

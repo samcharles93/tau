@@ -517,7 +517,9 @@ func (m *model) shouldNavigateTools() bool {
 
 // focusNextTool moves focusedTool to the next (delta=1) or previous (delta=-1)
 // completed tool (status "done" or "error"). Wraps around when at the edges.
-func (m *model) focusNextTool(delta int) {
+// Returns the Cmd that drives the acknowledgment flash on the newly focused
+// row (see flashTool).
+func (m *model) focusNextTool(delta int) tea.Cmd {
 	// Collect indices of eligible tools.
 	var eligible []int
 	for i, t := range m.tools {
@@ -527,7 +529,7 @@ func (m *model) focusNextTool(delta int) {
 	}
 	if len(eligible) == 0 {
 		m.focusedTool = -1
-		return
+		return nil
 	}
 
 	// Find current position in eligible list and advance by delta.
@@ -544,6 +546,7 @@ func (m *model) focusNextTool(delta int) {
 	}
 	m.focusedTool = eligible[newIdx]
 	m.focusedChild = -1
+	return m.flashTool(m.tools[m.focusedTool].id)
 }
 
 // recordChildAgentOrder appends callID to childAgentOrder the first time
@@ -595,13 +598,13 @@ func (m *model) focusNextChild(delta int) {
 // it. When expanded, a click on a tool row toggles per-tool expansion
 // (existing behavior), while a click on the header/border/padding area
 // collapses the whole group back to its one-line summary.
-func (m *model) toggleToolBoxAtY(y int) {
+func (m *model) toggleToolBoxAtY(y int) tea.Cmd {
 	geom := m.computeLayout()
 
 	// A click inside the tools area when the group is collapsed: expand it.
 	if m.toolGroupCollapsed && y >= geom.toolsStartY && y <= geom.toolsEndY {
 		m.toolGroupCollapsed = false
-		return
+		return nil
 	}
 
 	for _, tb := range geom.toolBoxes {
@@ -617,7 +620,7 @@ func (m *model) toggleToolBoxAtY(y int) {
 				m.tools[realIdx].expanded = true
 			}
 		}
-		return
+		return m.flashTool(tb.id)
 	}
 
 	// Click landed inside the tools area but on the header/border/padding -
@@ -625,6 +628,7 @@ func (m *model) toggleToolBoxAtY(y int) {
 	if y >= geom.toolsStartY && y <= geom.toolsEndY {
 		m.toolGroupCollapsed = true
 	}
+	return nil
 }
 
 // toggleCommittedToolAtLine handles a plain click (no drag) landing on a
@@ -749,7 +753,7 @@ func (m *model) toggleToolExpansion() tea.Cmd {
 		m.expandedID = t.id
 		t.expanded = true
 	}
-	return nil
+	return m.flashTool(t.id)
 }
 
 // renderTool renders a single-line tool call summary for the inline tool
@@ -922,6 +926,11 @@ func (m *model) renderToolGroupBox(tools []toolState, expandedID string, focused
 				marker = toolFocusMarkerStyle.Render("› ")
 			}
 			line = marker + renderTool(t, m.spinnerFrame)
+			// A row whose focus or expansion just changed flashes briefly so
+			// rapid keyboard navigation has visible feedback (#252).
+			if m.toolFlashing(t.id) {
+				line = toolFlashStyle.Render(line)
+			}
 		}
 		h := visualLineCount(line)
 		rows = append(rows, toolBoxGeometry{id: t.id, startY: row, endY: row + h - 1})

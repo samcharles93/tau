@@ -9,6 +9,7 @@ import (
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/glamour/v2"
+	"charm.land/lipgloss/v2"
 
 	tauchat "github.com/samcharles93/tau/internal/chat"
 	"github.com/samcharles93/tau/internal/eventbus"
@@ -55,9 +56,25 @@ type model struct {
 	agentState      agentState
 	streamStartedAt time.Time
 
+	// turnStartedAt marks when the current turn's ChatResponseStartedEvent
+	// arrived; the completion acknowledgment (#251) reports the turn's
+	// duration from it. Zero when no turn is in flight.
+	turnStartedAt time.Time
+	// doneFrames counts down the brief "Done in Xs" acknowledgment shown
+	// after an error-free completion; turnDuration is the frozen elapsed
+	// time it reports. Both ride the shared 80ms tick (see animating).
+	doneFrames   int
+	turnDuration time.Duration
+
 	// Tool state.
 	tools           []toolState           // active tool calls in display order
 	committedGroups []*committedToolGroup // multi-call batches already in scrollback, still foldable - see committedToolGroup
+
+	// flashToolID / flashFrames drive the transient highlight that
+	// acknowledges a tool-row focus change or expand/collapse (#252);
+	// flashFrames counts down on the shared tick. See flashTool.
+	flashToolID string
+	flashFrames int
 
 	// Reasoning state. committedReasoning holds completed reasoning blocks
 	// already in scrollback, still collapsible/expandable - see
@@ -226,7 +243,8 @@ type model struct {
 	// Turn management.
 	turnQueue    []queuedTurn // queued prompts (with attachments) behind a running turn
 	lastSubmit   time.Time
-	spinnerFrame int // frame index for working indicator animation
+	spinnerFrame int  // frame index for working indicator animation
+	tickRunning  bool // a spinTick chain is live - see startTick
 
 	// Markdown rendering (P3 enhancement) - reusable glamour term renderers
 	// keyed by terminal width so resize doesn't allocate a new renderer for
@@ -688,18 +706,7 @@ func (m *model) handleResultMsg(msg tea.Msg) (tea.Cmd, bool) {
 		return m.setNotification(fmt.Sprintf("refreshed: %d models available", len(msg.models))), true
 
 	case tickMsg:
-		m.spinnerFrame++
-		// Phase 1: per-tool spinner animation - bump spinnerIdx for every
-		// running tool so each tool row animates independently.
-		for i := range m.tools {
-			if m.tools[i].status == "running" {
-				m.tools[i].spinnerIdx++
-			}
-		}
-		if m.inResponse() {
-			return spinTick(), true
-		}
-		return nil, true
+		return m.handleTickMsg(), true
 
 	case startupMsg:
 		m.sessionID = msg.sessionID
@@ -709,6 +716,32 @@ func (m *model) handleResultMsg(msg tea.Msg) (tea.Cmd, bool) {
 
 	}
 	return nil, false
+}
+
+// handleTickMsg advances the shared 80ms animation tick: one spinner frame,
+// one step of each running tool's own spinner, and one step off any live
+// flash or completion acknowledgment. Re-arms itself while anything is still
+// animating and releases the chain when nothing is.
+func (m *model) handleTickMsg() tea.Cmd {
+	m.spinnerFrame++
+	// Phase 1: per-tool spinner animation - bump spinnerIdx for every
+	// running tool so each tool row animates independently.
+	for i := range m.tools {
+		if m.tools[i].status == "running" {
+			m.tools[i].spinnerIdx++
+		}
+	}
+	if m.flashFrames > 0 {
+		m.flashFrames--
+	}
+	if m.doneFrames > 0 {
+		m.doneFrames--
+	}
+	if m.animating() {
+		return spinTick()
+	}
+	m.tickRunning = false
+	return nil
 }
 
 func (m *model) View() tea.View {
@@ -735,6 +768,9 @@ func (m *model) View() tea.View {
 	// activePrompt has no entry here at all: it renders as flow content via
 	// computeLayout/renderPrompt above, not as a floating compositor layer.
 	base := sb.String()
+	if pill := m.newOutputPillView(); pill != "" {
+		base = m.compositeNewOutputPill(base, pill, geom.viewportEndY)
+	}
 	if m.contextMenu != nil {
 		base = m.compositeContextMenu(base)
 	}
@@ -771,6 +807,53 @@ func (m *model) View() tea.View {
 	// supported across terminals - all we need for scroll + click-to-expand.
 	v.MouseMode = tea.MouseModeCellMotion
 	return v
+}
+
+// newOutputPillMinWidth is the narrowest terminal that still gets the
+// "new output below" pill - below this the badge would cover a meaningful
+// share of the message text it's floating over, so it's dropped instead.
+const newOutputPillMinWidth = 50
+
+// newLinesBelow returns how many rendered (soft-wrapped) lines sit below the
+// viewport's visible window - the count the scrolled-up pill reports (#249).
+// Zero when the viewport is showing the live tail.
+func (m *model) newLinesBelow() int {
+	below := m.viewport.TotalLineCount() - m.viewport.YOffset() - m.viewport.VisibleLineCount()
+	return max(below, 0)
+}
+
+// newOutputPillView renders the badge shown while the user is scrolled away
+// from the live tail, or "" when there's nothing to point at. It's the only
+// on-screen affordance that says "the viewport is detached and N lines have
+// arrived since" - scrolling up used to detach silently.
+func (m *model) newOutputPillView() string {
+	if m.autoFollow || m.width < newOutputPillMinWidth {
+		return ""
+	}
+	below := m.newLinesBelow()
+	if below == 0 {
+		return ""
+	}
+	return newOutputPillStyle.Render(fmt.Sprintf("▼ %d new · Ctrl+End", below))
+}
+
+// compositeNewOutputPill stamps the pill over the viewport's last row, hard
+// against its right edge. Compositing (rather than reserving a line) keeps
+// it out of the layout maths that computeLayout and mouse hit-testing share.
+func (m *model) compositeNewOutputPill(base, pill string, viewportEndY int) string {
+	pillW := lipgloss.Width(pill)
+	if viewportEndY < 0 || pillW >= m.width {
+		return base
+	}
+	x := m.width - pillW
+	y := min(viewportEndY, max(m.height-1, 0))
+	compositor := lipgloss.NewCompositor(
+		lipgloss.NewLayer(base).X(0).Y(0),
+		lipgloss.NewLayer(pill).X(x).Y(y).Z(1),
+	)
+	canvas := lipgloss.NewCanvas(m.width, m.height)
+	canvas.Compose(compositor)
+	return canvas.Render()
 }
 
 // startSessionsFetch and finishSessionsFetch centralize the

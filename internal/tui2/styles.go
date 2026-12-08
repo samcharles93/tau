@@ -57,8 +57,17 @@ var (
 
 	// inputCursorStyle is the block-cursor background - matches the default
 	// mid-grey pkg/taui/lineinput.go uses (\x1b[48;2;128;134;150m).
-	// #808696 = R=128 G=134 B=150 = theme.ToneMuted.
-	inputCursorStyle = lipgloss.NewStyle().Background(themeHex(theme.ToneMuted))
+	// #808696 = R=128 G=134 B=150 = theme.ToneMuted. Blink makes the cell
+	// pulse using the terminal's own SGR 5, so the composer cursor breathes
+	// without a tick or timer of our own; terminals that ignore blink render
+	// the same steady block as before.
+	inputCursorStyle = lipgloss.NewStyle().Background(themeHex(theme.ToneMuted)).Blink(true)
+
+	// inputCursorBlurredStyle is the cursor while the terminal window is
+	// blurred (#250): an underline rather than a filled block, the closest a
+	// single cell gets to an outline, so an unfocused window's composer reads
+	// as inactive at a glance.
+	inputCursorBlurredStyle = lipgloss.NewStyle().Underline(true).Bold(true)
 
 	// Prompt / completion styles.
 	promptTitleStyle        = lipgloss.NewStyle().Bold(true).Foreground(themeHex(theme.ShimmerHighlight))
@@ -174,4 +183,21 @@ var (
 	toolFocusMarkerStyle   = lipgloss.NewStyle().Foreground(themeHex(theme.AccentColor)).Bold(true)
 	toolGroupSummaryStyle  = lipgloss.NewStyle().Faint(true)
 	toolGroupOverflowStyle = lipgloss.NewStyle().Faint(true).Italic(true)
+
+	// toolFlashStyle is the transient highlight that acknowledges a tool-row
+	// focus change or expand/collapse (#252). Reverse video rather than a
+	// fixed background: it inverts whatever the terminal's own palette is
+	// already showing, so the flash is visible against every theme without
+	// introducing a colour of its own.
+	toolFlashStyle = lipgloss.NewStyle().Reverse(true).Bold(true)
+
+	// newOutputPillStyle dresses the "new output below" indicator that floats
+	// over the viewport while the user is reading scrollback (#249). A raised
+	// background rather than a border, so it reads as a badge on top of the
+	// text it's covering instead of another box in the layout.
+	newOutputPillStyle = lipgloss.NewStyle().
+				Background(themeHex(theme.SecondaryColor)).
+				Foreground(themeHex(theme.TonePrimary)).
+				Bold(true).
+				Padding(0, 1)
 )
