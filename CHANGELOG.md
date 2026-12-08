@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.38.0](https://github.com/samcharles93/tau/compare/v0.37.0...v0.38.0) (2026-12-08)
+
+
+### Features
+
+* **codemode:** add exposure mode only ([bbccbca](https://github.com/samcharles93/tau/commit/bbccbcaf95d2001bfd3b295cc02505728c4fd3af))
+* **codemode:** add the goja sandbox runtime ([#268](https://github.com/samcharles93/tau/issues/268)) ([d09a7e7](https://github.com/samcharles93/tau/commit/d09a7e7511d7b60909f04f33aab82fdce9cf14e1))
+* **codemode:** wire the codemode tool into the agent ([8ef8b83](https://github.com/samcharles93/tau/commit/8ef8b8333c9a7713d04db51bc6d4ad5baf9beb40))
+
 ## [0.37.0](https://github.com/samcharles93/tau/compare/v0.36.0...v0.37.0) (2026-12-08)
 
 
