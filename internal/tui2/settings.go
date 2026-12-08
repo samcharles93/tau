@@ -12,10 +12,10 @@ import (
 )
 
 const (
-	settingsOverlayWidthFrac  = 0.65
+	settingsOverlayWidthFrac  = 0.78
 	settingsOverlayHeightFrac = 0.85
-	settingsOverlayMinWidth   = 48
-	settingsOverlayMaxWidth   = 82
+	settingsOverlayMinWidth   = 54
+	settingsOverlayMaxWidth   = 88
 	settingsInlineRadioMinW   = 66
 	settingsFlashTicks        = 3
 )
@@ -427,7 +427,9 @@ func buildSettingsBody(st *settingsOverlayState, boxW, innerWidth int) (body []s
 		}
 
 		if meta := buildSettingsRowMeta(item); meta != "" {
-			body = append(body, "  "+compDescStyle.Render(truncateANSIToWidth(meta, max(innerWidth-2, 1), "…")))
+			for _, line := range wrapWords(meta, max(innerWidth-2, 16)) {
+				body = append(body, "  "+compDescStyle.Render(line))
+			}
 		}
 		hits = append(hits, settingsRowHit{
 			itemIdx:    i,

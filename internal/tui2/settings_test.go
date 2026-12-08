@@ -467,3 +467,45 @@ func TestSettingsCompositeScrimAndHelpEntry(t *testing.T) {
 		t.Fatal("expected /settings to be listed in helpSections()")
 	}
 }
+
+func TestSettingsDescriptionsWrapWithoutTruncation(t *testing.T) {
+	longDesc := "Keep standard tools alongside codemode, or expose codemode only for scripted workflows"
+	for _, width := range []int{60, 90} {
+		t.Run(fmt.Sprintf("width_%d", width), func(t *testing.T) {
+			m, ctrl := openTestSettings(t, width, 40)
+			ctrl.snapshot.Items[2].Description = longDesc
+			m.settingsOverlay.snapshot = ctrl.cloneSnapshot()
+
+			rendered, bx, by, hits := m.settingsLayout()
+			plain := stripANSI(rendered)
+			lines := strings.Split(plain, "\n")
+
+			// Footer status/hints are the last 2 content lines before bottom border;
+			// every body line above the divider must contain zero ellipsis truncation.
+			for i := 1; i < len(lines)-4; i++ {
+				if strings.Contains(lines[i], "…") {
+					t.Errorf("width=%d body line %d truncated with ellipsis: %q", width, i, lines[i])
+				}
+			}
+			// Every word of the long description must be present in the body.
+			for word := range strings.FieldsSeq(longDesc) {
+				if !strings.Contains(plain, word) {
+					t.Errorf("width=%d missing description word %q\n%s", width, word, plain)
+				}
+			}
+			// Clicking the last wrapped line of item 2 still activates item 2.
+			hit := hits[2]
+			if width == 60 && hit.endY <= hit.startY+1 {
+				t.Fatalf("width=60 expected multi-line wrapped hit for long description, got startY=%d endY=%d", hit.startY, hit.endY)
+			}
+			cmd := m.handleSettingsClick(bx+4, by+hit.endY)
+			if cmd == nil {
+				t.Fatalf("width=%d clicking bottom wrapped line of item 2 returned nil cmd", width)
+			}
+			m.Update(cmd())
+			if len(ctrl.calls) == 0 || ctrl.calls[len(ctrl.calls)-1] != "bool:codemode.enabled=true" {
+				t.Fatalf("width=%d calls = %v, want codemode.enabled toggled", width, ctrl.calls)
+			}
+		})
+	}
+}
