@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.37.0](https://github.com/samcharles93/tau/compare/v0.36.0...v0.37.0) (2026-12-08)
+
+
+### Features
+
+* **tui2:** status bar, tool row, cursor and scrollback polish ([5da7046](https://github.com/samcharles93/tau/commit/5da70465dc8913662b9e943d3141ae24cd1d9aa8))
+* **tui2:** status bar, tool row, cursor and scrollback polish ([f87e29c](https://github.com/samcharles93/tau/commit/f87e29cad32cfc3b0649700a8751a034c196e85e))
+
 ## [0.36.0](https://github.com/samcharles93/tau/compare/v0.35.3...v0.36.0) (2026-12-07)
 
 
