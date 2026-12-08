@@ -23,7 +23,7 @@ codemode:
   mode: on
 ```
 
-`TAU_CODEMODE=1` enables it for one run, which is what a headless `tau -p` invocation usually wants.
+`TAU_CODEMODE=1` enables it for one run, which is what a headless `tau -p` invocation usually wants. `TAU_CODEMODE_MAX_WORKERS` overrides `codemode.max_scripts` for a run. If `AI_SDK_CODEMODE_MAX_WORKERS` is set, the upstream `ai-sdk/codemode` sandbox reads it directly and overrides both `codemode.max_scripts` and `TAU_CODEMODE_MAX_WORKERS` (prefer `TAU_CODEMODE_MAX_WORKERS`; `tau config check` warns when `AI_SDK_CODEMODE_MAX_WORKERS` is set).
 
 ## Configuration
 
@@ -36,6 +36,9 @@ codemode:
   inline_budget_tokens: 3000 # tool declarations embedded in the description
   max_tool_calls: 100 # nested calls per script
   max_concurrency: 4 # in-flight nested calls per script
+  memory_bytes: 67108864 # guest VM heap cap per script (64 MiB)
+  max_scripts: 2 # concurrent codemode scripts across the process
+  admission_wait: 60s # how long a script queues for a free worker slot
   deny_tools: [codemode, agent] # tools a script may not call
   keep_declared: [] # tools to keep declared in mode "only"
 ```
@@ -49,6 +52,9 @@ codemode:
 | `inline_budget_tokens` | `3000` | Budget for the tool declarations in the description. Tools left out stay callable and are found with `searchTools()`. |
 | `max_tool_calls` | `100` | Nested calls per script. Past it, calls reject with a message so the script can still return partial work. |
 | `max_concurrency` | `4` | Nested calls allowed in flight at once. |
+| `memory_bytes` | `67108864` (64 MiB) | Guest VM heap cap per script, enforced by QuickJS-WASI. |
+| `max_scripts` | `2` | Concurrent codemode scripts across the process. |
+| `admission_wait` | `60s` | How long a script queues for a free worker slot before failing with `codemode_no_capacity`. Lower this for faster failure when parallel tool calls fire multiple scripts. |
 | `deny_tools` | `codemode`, `agent` | Refused from inside a script, before the permission filter runs. Denying `codemode` prevents recursion; denying `agent` stops a whole child agent run hiding behind one call. |
 | `keep_declared` | none | In mode `only`, tools that stay declared to the model. |
 
@@ -64,8 +70,7 @@ const sizes = await Promise.all(files.map((path) => tools.read({ path })));
 text(sizes.map((src, i) => files[i] + ": " + src.split("\n").length + " lines").join("\n"));
 ```
 
-`max_output_tokens` and `timeout_ms` are the only keys. Anything else, or the line anywhere but first, fails the call
-before the script runs.
+`max_output_tokens` and `timeout_ms` are the only keys. `// @options:` **must be on the very first line** — placing it on any later line (even after a blank line) or passing unknown/invalid keys fails the call before the VM starts and names the line.
 
 ### Globals
 
@@ -78,8 +83,8 @@ before the script runs.
 | `exit()` | Ends the script successfully, keeping the output produced so far. |
 | `store(key, value)` / `load(key)` | JSON scratch that survives between scripts in one session. `store(key, undefined)` deletes. Caps: 256 KiB per value, 1 MiB total. |
 | `ALL_TOOLS` | `{name, description}` for every callable tool. |
-| `searchTools(query, {limit})` | Ranks callable tools by relevance, default limit 8. Plugin and MCP tools are not declared in the description, so this is how a script finds them. |
-| `describeTool(name)` | A tool's description and its TypeScript declaration. |
+| `searchTools(query, {limit})` | Ranks callable tools by words matched (handling CJK and Unicode canonical equivalence), default limit 8. Plugin and MCP tools are not declared in the description, so this is how a script finds them. |
+| `describeTool(name)` | A tool's description and its TypeScript declaration. Oversized inline declarations in the tool description are summarised with a `describeTool("...")` pointer so they do not crowd out other tools. |
 
 ### Live progress
 
@@ -105,12 +110,12 @@ script keeps whatever output it produced before the failure. Nested calls made b
 | --- | --- |
 | Deadline | `codemode.timeout`, or the script's own `timeout_ms`. |
 | Nested calls | `codemode.max_tool_calls` per script. |
-| In-flight calls | `codemode.max_concurrency` per script; two scripts at once across the process. |
+| In-flight calls | `codemode.max_concurrency` per script; `codemode.max_scripts` scripts at once across the process (default `2`). Extra scripts queue up to `codemode.admission_wait` (default `60s`) before failing with `codemode_no_capacity`. |
 | Output | 16 MiB of text and 100,000 items, whichever runs out first. Past either, the script fails. |
-| Model-facing output | `codemode.max_output_tokens`. When a result is shortened, the full text is written to a temp file and its path is appended, so the model can read or grep it instead of re-running the script. |
+| Model-facing output | `codemode.max_output_tokens`. Truncation is rune-safe; when a result is shortened, the full text is written to a temp file and its path is appended, so the model can read or grep it instead of re-running the script. |
 | Call depth | 2048 JavaScript frames. Deeper recursion throws rather than growing the Go stack. |
 | Script size | 256 KiB. |
-| Memory | **No limit.** The interpreter has no heap cap, so a script that allocates hard is bounded by the deadline alone. Filter or aggregate instead of accumulating. |
+| Memory | `codemode.memory_bytes` per script (default `64 MiB`). Enforced by QuickJS-WASI; allocating past the cap throws `InternalError: out of memory` (catchable by the script) without affecting the tau process. |
 
 ## Keeping it out of the context
 
@@ -131,9 +136,7 @@ twice, once in the script's output and again in every later request that carries
 
 ## The sandbox
 
-A script can reach nothing except the tools it's given. There is no filesystem, network, `require`, `process`, `fetch`,
-timer, or `WebAssembly`. It runs in tau's own process, so a runaway script is bounded by the deadline rather than jailed
-in a separate one.
+Scripts execute in `github.com/samcharles93/ai-sdk/codemode` (QuickJS compiled to WASI under `wazero`). A script can reach nothing except the tools it's given: there is no filesystem, network, `require`, `process`, `fetch`, timer, or nested `WebAssembly`. It runs in-process inside WASI and is bounded by both the deadline and the configured guest heap cap (`memory_bytes`).
 
 Nested calls pass the same gates as a call the model makes directly: the active tool filter, the deny list, and the
 plugin `before_tool_exec` hook, which can block a call or rewrite its arguments. Path grants, the mutation queue and
@@ -144,9 +147,11 @@ confirmation prompts work the same way they do for a direct call.
 | What the model sees | Cause |
 | --- | --- |
 | `codemode call failed: script is empty` | No code in the argument. |
-| `codemode call failed: options line: ...` | Malformed `// @options` line, or an unknown key in it. |
+| `codemode call failed: ...options line...` (`invalid_params`) | Malformed `// @options:` line, an unknown key in it, or `// @options:` placed off line 1. |
 | `Script error: ...` in the result | The script threw. Output produced before the throw is kept. |
+| `Script error: ...out of memory...`, `error_kind: codemode_script` | The script exceeded `codemode.memory_bytes`. Output produced before the failure is kept. |
 | `Script error: ...deadline...`, `error_kind: codemode_timeout` | The deadline expired. Calls still running are reported cancelled. |
+| `codemode call failed: another script is still running...`, `error_kind: codemode_no_capacity` | All `codemode.max_scripts` worker slots stayed busy for `codemode.admission_wait`. |
 | `... may not call "codemode"` inside a rejection | The tool is in `deny_tools`. |
 | `... is not available in this mode` | The tool exists but the active mode or skill allowlist excludes it. |
 | `codemode: tool call limit of 100 reached` | `max_tool_calls` hit. Return what you have. |

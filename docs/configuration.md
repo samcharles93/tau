@@ -144,6 +144,9 @@ codemode:
   inline_budget_tokens: 3000
   max_tool_calls: 100
   max_concurrency: 4
+  memory_bytes: 67108864
+  max_scripts: 2
+  admission_wait: 60s
   deny_tools: [codemode, agent]
   keep_declared: []
 ```
@@ -157,6 +160,9 @@ codemode:
 | `inline_budget_tokens` | `3000` | Tool declarations embedded in the codemode description. |
 | `max_tool_calls` | `100` | Nested calls per script. |
 | `max_concurrency` | `4` | In-flight nested calls per script. |
+| `memory_bytes` | `67108864` | Guest VM heap cap per script (64 MiB). |
+| `max_scripts` | `2` | Concurrent codemode scripts across the process. |
+| `admission_wait` | `60s` | How long a script queues for a free worker slot before failing with `codemode_no_capacity`. |
 | `deny_tools` | `codemode`, `agent` | Tools a script may not call. |
 | `keep_declared` | none | Tools that stay declared to the model in mode `only`. |
 
@@ -232,6 +238,7 @@ plugins:
 | `TAU_MODELS_CATALOG_TTL`      | Override catalog cache TTL                              |
 | `TAU_SCHEDULE_INTERVAL`       | Set plugin schedule tick interval                       |
 | `TAU_CODEMODE`                | Enable or disable codemode for this run (`1`/`0`)       |
+| `TAU_CODEMODE_MAX_WORKERS`    | Override `codemode.max_scripts` for this run            |
 | Provider-specific `*_API_KEY` | API key for each provider (configured in `api_key_env`) |
 
 ## CLI Flags
