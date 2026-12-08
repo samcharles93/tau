@@ -39,17 +39,19 @@ func (r *callRecorder) begin(spec ToolSpec, limit int) (int, bool) {
 	return len(r.calls) - 1, true
 }
 
-// complete records a call's outcome.
-func (r *callRecorder) complete(idx int, status CallStatus, took time.Duration, errMsg string) {
+// complete records a call's outcome and returns the finished call, or false
+// when the call was already reported.
+func (r *callRecorder) complete(idx int, status CallStatus, took time.Duration, errMsg string) (Call, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if idx < 0 || idx >= len(r.calls) || r.done[idx] {
-		return
+		return Call{}, false
 	}
 	r.done[idx] = true
 	r.calls[idx].Status = status
 	r.calls[idx].Duration = took
 	r.calls[idx].Error = errMsg
+	return r.calls[idx], true
 }
 
 // snapshot returns a copy of the call list. Calls that never reported an

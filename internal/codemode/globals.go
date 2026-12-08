@@ -205,7 +205,7 @@ func (r *run) startCall(ctx context.Context, spec ToolSpec, call goja.FunctionCa
 
 	args, err := marshalArgs(call.Argument(0))
 	if err != nil {
-		r.recorder.complete(idx, CallError, 0, err.Error())
+		r.finishCall(idx, CallError, 0, err.Error())
 		return r.rejectedCall("codemode: arguments must be JSON-serialisable: " + err.Error())
 	}
 
@@ -218,7 +218,7 @@ func (r *run) startCall(ctx context.Context, spec ToolSpec, call goja.FunctionCa
 			defer func() { <-r.callSlots }()
 		case <-ctx.Done():
 			msg := "codemode: execution stopped before this call ran"
-			r.recorder.complete(idx, CallCancelled, time.Since(started), msg)
+			r.finishCall(idx, CallCancelled, time.Since(started), msg)
 			r.post(ctx, func() { _ = reject(newJSValue(vm, "Error", msg)) })
 			return
 		}
@@ -229,15 +229,15 @@ func (r *run) startCall(ctx context.Context, spec ToolSpec, call goja.FunctionCa
 			// A tool that failed because the execution is over reports as
 			// cancelled, not as a tool error: the script never sees it.
 			if ctx.Err() != nil {
-				r.recorder.complete(idx, CallCancelled, elapsed, execErr.Error())
+				r.finishCall(idx, CallCancelled, elapsed, execErr.Error())
 				return
 			}
-			r.recorder.complete(idx, CallError, elapsed, execErr.Error())
+			r.finishCall(idx, CallError, elapsed, execErr.Error())
 			msg := execErr.Error()
 			r.post(ctx, func() { _ = reject(newJSValue(vm, "Error", msg)) })
 			return
 		}
-		r.recorder.complete(idx, CallOK, elapsed, "")
+		r.finishCall(idx, CallOK, elapsed, "")
 		r.post(ctx, func() { _ = resolve(value) })
 	}()
 
@@ -254,6 +254,21 @@ func runTool(ctx context.Context, spec ToolSpec, args json.RawMessage) (value an
 		}
 	}()
 	return spec.Execute(ctx, args)
+}
+
+// finishCall records a call's outcome and reports it to the caller's progress
+// hook, so a frontend can show nested calls as they happen instead of only
+// when the script returns.
+//
+// Called from worker goroutines, so the hook must be safe for concurrent use.
+// A panicking hook is contained: it must not take the coordinator down.
+func (r *run) finishCall(idx int, status CallStatus, took time.Duration, errMsg string) {
+	call, ok := r.recorder.complete(idx, status, took, errMsg)
+	if !ok || r.opts.OnCall == nil {
+		return
+	}
+	defer func() { _ = recover() }()
+	r.opts.OnCall(call)
 }
 
 // post runs fn on the VM goroutine, unless the execution has already ended.
