@@ -495,7 +495,8 @@ func contextUsageText(e tauchat.ContextUsageEvent) string {
 
 	var b strings.Builder
 	if e.ContextWindow > 0 {
-		fmt.Fprintf(&b, "Context: %s / %s (%s)", formatTokensCompact(e.Total), formatTokensCompact(e.ContextWindow), pct(e.Total))
+		bar := renderSubCharBar(float64(e.Total)/float64(e.ContextWindow), 8)
+		fmt.Fprintf(&b, "Context: %s / %s (%s)  %s", formatTokensCompact(e.Total), formatTokensCompact(e.ContextWindow), pct(e.Total), bar)
 	} else {
 		fmt.Fprintf(&b, "Context: %s tokens (context window unknown)", formatTokensCompact(e.Total))
 	}

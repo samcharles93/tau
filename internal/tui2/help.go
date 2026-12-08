@@ -134,7 +134,7 @@ func renderHelpBody(width int, expanded map[helpRowKey]bool) (body []string, hit
 
 	if innerWidth >= helpTwoColumnMinWidth-4 {
 		leftSecs := []int{0}
-		rightSecs := []int{1, 2}
+		rightSecs := []int{1, 2, 4}
 		colGap := 3
 		leftColWidth, rightColWidth := splitColumnWidths(
 			helpColumnNaturalWidth(leftSecs),
@@ -169,8 +169,8 @@ func renderHelpBody(width int, expanded map[helpRowKey]bool) (body []string, hit
 			hits = append(hits, h)
 		}
 	} else {
-		for i, secIdx := range []int{0, 1, 2, 3} {
-			if i > 0 {
+		for secIdx := range helpSections {
+			if secIdx > 0 {
 				body = append(body, "")
 			}
 			y := len(body)
@@ -487,7 +487,7 @@ func (m *model) compositeHelpOverlay(base string) string {
 	bx, by := centerRect(m.width, m.height, lipgloss.Width(rendered), lipgloss.Height(rendered))
 
 	compositor := lipgloss.NewCompositor(
-		lipgloss.NewLayer(base).X(0).Y(0),
+		lipgloss.NewLayer(dimBaseForModal(base)).X(0).Y(0),
 		lipgloss.NewLayer(rendered).X(bx).Y(by).Z(1),
 	)
 	canvas := lipgloss.NewCanvas(m.width, m.height)

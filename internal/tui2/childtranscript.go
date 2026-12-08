@@ -153,7 +153,7 @@ func (m *model) compositeChildTranscriptViewer(base string) string {
 	body, bx, by := m.childTranscriptLayout()
 
 	compositor := lipgloss.NewCompositor(
-		lipgloss.NewLayer(base).X(0).Y(0),
+		lipgloss.NewLayer(dimBaseForModal(base)).X(0).Y(0),
 		lipgloss.NewLayer(body).X(bx).Y(by).Z(1),
 	)
 	canvas := lipgloss.NewCanvas(m.width, m.height)

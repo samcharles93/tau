@@ -928,10 +928,11 @@ func (m *model) renderToolGroupBox(tools []toolState, expandedID string, focused
 				marker = toolFocusMarkerStyle.Render("› ")
 			}
 			line = marker + renderTool(t, m.spinnerFrame)
-			// A row whose focus or expansion just changed flashes briefly so
-			// rapid keyboard navigation has visible feedback (#252).
+			// A row whose focus or expansion just changed pulses briefly with
+			// an eased Warm Ochre highlight so keyboard navigation gives clear
+			// feedback without harsh reverse video (#252).
 			if m.toolFlashing(t.id) {
-				line = toolFlashStyle.Render(line)
+				line = toolFlashStyleForFrame(m.flashFrames).Render(stripANSI(line))
 			}
 		}
 		h := visualLineCount(line)

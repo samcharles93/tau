@@ -283,8 +283,8 @@ func (m *model) statusBarSegments() (left, right []statusSeg) {
 	switch m.agentState {
 	case agentThinking:
 		left = append(left, statusSeg{
-			Text:  "Thinking " + thinkingDots(m.spinnerFrame),
-			Style: func(s string) string { return termkit.FgOnly(s, theme.AccentColor) },
+			Text:  "● Thinking",
+			Style: busyShimmerStyle(m.spinnerFrame, theme.AccentColor),
 			Prio:  prioTransient,
 		})
 		right = append(right, m.identitySegs(false)...)
@@ -292,8 +292,8 @@ func (m *model) statusBarSegments() (left, right []statusSeg) {
 
 	case agentProcessing:
 		left = append(left, statusSeg{
-			Text:  "Processing " + thinkingDots(m.spinnerFrame),
-			Style: func(s string) string { return termkit.FgOnly(s, theme.AccentColor) },
+			Text:  "● Processing",
+			Style: busyShimmerStyle(m.spinnerFrame, theme.AccentColor),
 			Prio:  prioTransient,
 		})
 		right = append(right, m.identitySegs(false)...)
@@ -312,8 +312,8 @@ func (m *model) statusBarSegments() (left, right []statusSeg) {
 			elapsed = time.Since(t.startedAt)
 		}
 		left = append(left, statusSeg{
-			Text:  toolText,
-			Style: func(s string) string { return termkit.FgOnly(s, theme.ToneWarn) },
+			Text:  "● " + toolText,
+			Style: busyShimmerStyle(m.spinnerFrame, theme.ToneWarn),
 			Prio:  prioTransient,
 		})
 		right = append(right, statusSeg{Text: formatElapsed(elapsed), Prio: prioMetric})
@@ -321,8 +321,8 @@ func (m *model) statusBarSegments() (left, right []statusSeg) {
 
 	case agentStreaming:
 		left = append(left, statusSeg{
-			Text:  "generating",
-			Style: func(s string) string { return termkit.FgOnly(s, theme.ToneSuccess) },
+			Text:  "● generating",
+			Style: busyShimmerStyle(m.spinnerFrame, theme.ToneSuccess),
 			Prio:  prioTransient,
 		})
 		if rate, ok := approxTokensPerSecond(m.streaming, time.Since(m.streamStartedAt)); ok {
@@ -368,9 +368,11 @@ func (m *model) doneAcknowledgmentSegs(left []statusSeg) (outLeft, right []statu
 		return nil, nil, false
 	}
 	left = append(left, statusSeg{
-		Text:  "✓ Done in " + formatTurnElapsed(m.turnDuration),
-		Style: func(s string) string { return termkit.FgOnly(s, theme.ToneSuccess) },
-		Prio:  prioTransient,
+		Text: "✓ Done in " + formatTurnElapsed(m.turnDuration),
+		Style: func(s string) string {
+			return lipgloss.NewStyle().Foreground(themeHex(doneFadeColor(m.doneFrames))).Render(s)
+		},
+		Prio: prioTransient,
 	})
 	right = append(right, m.identitySegs(true)...)
 	right = append(right, m.sessionTokenSegs()...)

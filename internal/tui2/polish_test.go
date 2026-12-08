@@ -28,8 +28,13 @@ func TestFlashToolMarksRowAndDecaysOnTick(t *testing.T) {
 		t.Fatalf("flashFrames = %d, want %d", m.flashFrames, toolFlashTicks)
 	}
 	flashed, _ := m.renderToolGroupBox(m.tools, "", m.focusedTool, m.width)
-	if !strings.Contains(flashed, "\x1b[1;7m") {
-		t.Fatalf("flashed row missing reverse-video highlight: %q", flashed)
+	// Peak flash frame uses Warm Ochre (#D19A66 -> 209;154;102) bold highlight
+	// rather than harsh SGR reverse video.
+	if !strings.Contains(flashed, "38;2;209;154;102") {
+		t.Fatalf("flashed row missing eased Warm Ochre highlight: %q", flashed)
+	}
+	if strings.Contains(flashed, "\x1b[1;7m") {
+		t.Fatalf("flashed row should not use harsh reverse video: %q", flashed)
 	}
 
 	// The flash rides the shared tick and settles back to the plain focused
@@ -44,8 +49,8 @@ func TestFlashToolMarksRowAndDecaysOnTick(t *testing.T) {
 		t.Fatal("row still flashing after the countdown expired")
 	}
 	settled, _ := m.renderToolGroupBox(m.tools, "", m.focusedTool, m.width)
-	if strings.Contains(settled, "\x1b[1;7m") {
-		t.Fatal("settled row still rendered with the flash highlight")
+	if flashed == settled {
+		t.Fatal("flashed row was indistinguishable from settled row")
 	}
 }
 

@@ -184,13 +184,6 @@ var (
 	toolGroupSummaryStyle  = lipgloss.NewStyle().Faint(true)
 	toolGroupOverflowStyle = lipgloss.NewStyle().Faint(true).Italic(true)
 
-	// toolFlashStyle is the transient highlight that acknowledges a tool-row
-	// focus change or expand/collapse (#252). Reverse video rather than a
-	// fixed background: it inverts whatever the terminal's own palette is
-	// already showing, so the flash is visible against every theme without
-	// introducing a colour of its own.
-	toolFlashStyle = lipgloss.NewStyle().Reverse(true).Bold(true)
-
 	// newOutputPillStyle dresses the "new output below" indicator that floats
 	// over the viewport while the user is reading scrollback (#249). A raised
 	// background rather than a border, so it reads as a badge on top of the

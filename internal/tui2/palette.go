@@ -268,7 +268,7 @@ func (m *model) compositePaletteOverlay(base string) string {
 	rendered, bx, by, _, _ := m.paletteLayout()
 
 	compositor := lipgloss.NewCompositor(
-		lipgloss.NewLayer(base).X(0).Y(0),
+		lipgloss.NewLayer(dimBaseForModal(base)).X(0).Y(0),
 		lipgloss.NewLayer(rendered).X(bx).Y(by).Z(1),
 	)
 	canvas := lipgloss.NewCanvas(m.width, m.height)
