@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.39.0](https://github.com/samcharles93/tau/compare/v0.38.0...v0.39.0) (2026-12-08)
+
+
+### Features
+
+* **codemode:** integrate ai-sdk v0.10.0 codemode module ([#282](https://github.com/samcharles93/tau/issues/282)) ([c1eedde](https://github.com/samcharles93/tau/commit/c1eedde9bac09ad1e5414f168e53f2790e04de17))
+* **codemode:** stream nested calls to the TUI as they finish ([#275](https://github.com/samcharles93/tau/issues/275)) ([f821dcc](https://github.com/samcharles93/tau/commit/f821dcc93ea60d07ec022b829b8b296012ec91be))
+* **compact:** add a reserve-token trigger for auto-compaction ([851139f](https://github.com/samcharles93/tau/commit/851139f0bd25d01ef329edc34e0cf0e78373e045))
+* **compact:** add a reserve-token trigger for auto-compaction ([4c81dc8](https://github.com/samcharles93/tau/commit/4c81dc8d52f0dca445ecd48b9505b232531a7a73))
+* **tui2:** render codemode scripts and nested calls ([#274](https://github.com/samcharles93/tau/issues/274)) ([3d5fc88](https://github.com/samcharles93/tau/commit/3d5fc88cd8792a1bd8dc2ed08419363ae7405475))
+
 ## [0.38.0](https://github.com/samcharles93/tau/compare/v0.37.0...v0.38.0) (2026-12-08)
 
 
