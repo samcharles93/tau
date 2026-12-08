@@ -218,7 +218,6 @@ func TestBuildSystemPromptEscapesDynamicSectionContent(t *testing.T) {
 		contextContent,
 		skillName,
 		skillDescription,
-		skillFilePath,
 		workspaceName,
 		"shell<env>",
 		modelName,
@@ -233,6 +232,9 @@ func TestBuildSystemPromptEscapesDynamicSectionContent(t *testing.T) {
 	}
 	if strings.Contains(prompt, toolName) || strings.Contains(prompt, toolDescription) {
 		t.Errorf("tool metadata must not be rendered in default prompt")
+	}
+	if strings.Contains(prompt, skillFilePath) || strings.Contains(prompt, html.EscapeString(skillFilePath)) {
+		t.Errorf("skill file path must not be rendered in tier-1 prompt index")
 	}
 }
 
