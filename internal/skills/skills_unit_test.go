@@ -527,21 +527,29 @@ func TestShouldSkipDir(t *testing.T) {
 
 	tests := []struct {
 		name    string
+		root    string
 		path    string
 		dirName string
 		want    bool
 	}{
-		{name: "git dir is skipped", path: filepath.Join(root, ".git"), dirName: ".git", want: true},
-		{name: "node_modules is skipped", path: filepath.Join(root, "node_modules"), dirName: "node_modules", want: true},
-		{name: "root itself is not skipped", path: root, dirName: filepath.Base(root), want: false},
-		{name: "shallow dir is not skipped", path: filepath.Join(root, "skill"), dirName: "skill", want: false},
-		{name: "depth at the limit is not skipped", path: deepPath(maxDiscoveryDepth), dirName: "d", want: false},
-		{name: "depth beyond the limit is skipped", path: deepPath(maxDiscoveryDepth + 1), dirName: "d", want: true},
+		{name: "git dir is skipped", root: root, path: filepath.Join(root, ".git"), dirName: ".git", want: true},
+		{name: "hidden system dir is skipped", root: root, path: filepath.Join(root, ".system"), dirName: ".system", want: true},
+		{name: "nested hidden dir is skipped", root: root, path: filepath.Join(root, "group", ".cache"), dirName: ".cache", want: true},
+		{name: "node_modules is skipped", root: root, path: filepath.Join(root, "node_modules"), dirName: "node_modules", want: true},
+		{name: "root itself is not skipped", root: root, path: root, dirName: filepath.Base(root), want: false},
+		{name: "dot-prefixed root itself is not skipped", root: filepath.Join(t.TempDir(), ".skills"), path: "", dirName: ".skills", want: false},
+		{name: "shallow dir is not skipped", root: root, path: filepath.Join(root, "skill"), dirName: "skill", want: false},
+		{name: "depth at the limit is not skipped", root: root, path: deepPath(maxDiscoveryDepth), dirName: "d", want: false},
+		{name: "depth beyond the limit is skipped", root: root, path: deepPath(maxDiscoveryDepth + 1), dirName: "d", want: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			require.Equal(t, tt.want, shouldSkipDir(tt.path, root, tt.dirName))
+			target := tt.path
+			if target == "" {
+				target = tt.root
+			}
+			require.Equal(t, tt.want, shouldSkipDir(target, tt.root, tt.dirName))
 		})
 	}
 }
@@ -570,55 +578,58 @@ func TestEscapeXML(t *testing.T) {
 	}
 }
 
-func TestBundledResourcesHint(t *testing.T) {
+func TestSummarizePromptDescription(t *testing.T) {
 	t.Parallel()
 
-	writeEntries := func(t *testing.T, dir string, names ...string) {
-		t.Helper()
-		require.NoError(t, os.MkdirAll(dir, 0o755))
-		for _, name := range names {
-			require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o644))
-		}
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "empty and whitespace only",
+			in:   "   \n\t  ",
+			want: "",
+		},
+		{
+			name: "short single sentence preserved",
+			in:   "Does things cleanly.",
+			want: "Does things cleanly.",
+		},
+		{
+			name: "collapses newlines and extracts first sentence",
+			in:   "Build Go APIs\nwith standard conventions. Use when starting\na new service or refactoring handlers.",
+			want: "Build Go APIs with standard conventions.",
+		},
+		{
+			name: "ignores abbreviations like e.g. and i.e.",
+			in:   "Handle config files (e.g. YAML and JSON). Additional notes follow.",
+			want: "Handle config files (e.g. YAML and JSON).",
+		},
+		{
+			name: "ignores numeric list prefixes",
+			in:   "1. Build widgets cleanly. 2. Test them.",
+			want: "1. Build widgets cleanly.",
+		},
+		{
+			name: "truncates long single sentence at word boundary with ellipsis",
+			in:   "This skill should be used when debugging tau's own agent coordinator, tui2 rendering, or live model discovery across many different interactive and headless scenarios without periods",
+			want: "This skill should be used when debugging tau's own agent coordinator, tui2 rendering, or live model discovery across many different…",
+		},
+		{
+			name: "hard cuts unbroken long token within rune limit",
+			in:   strings.Repeat("x", maxPromptDescriptionRunes+20),
+			want: strings.Repeat("x", maxPromptDescriptionRunes-1) + "…",
+		},
 	}
-
-	t.Run("nil skill renders no hint", func(t *testing.T) {
-		t.Parallel()
-		require.Empty(t, bundledResourcesHint(nil))
-	})
-
-	t.Run("empty path renders no hint", func(t *testing.T) {
-		t.Parallel()
-		require.Empty(t, bundledResourcesHint(&Skill{}))
-	})
-
-	t.Run("missing directory renders no hint", func(t *testing.T) {
-		t.Parallel()
-		skill := &Skill{Path: filepath.Join(t.TempDir(), "does-not-exist")}
-		require.Empty(t, bundledResourcesHint(skill))
-	})
-
-	t.Run("resource dirs with no entries are omitted", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		writeEntries(t, filepath.Join(dir, "scripts")) // exists but empty
-		require.Empty(t, bundledResourcesHint(&Skill{Path: dir}))
-	})
-
-	t.Run("entries are counted per resource dir in fixed order", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		writeEntries(t, filepath.Join(dir, "assets"), "a.png", "b.png", "c.png")
-		writeEntries(t, filepath.Join(dir, "scripts"), "run.sh")
-		writeEntries(t, filepath.Join(dir, "references"), "r1.md", "r2.md")
-		require.Equal(t, "[bundled: scripts:1, references:2, assets:3]", bundledResourcesHint(&Skill{Path: dir}))
-	})
-
-	t.Run("only non-empty dirs are listed", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		writeEntries(t, filepath.Join(dir, "references"), "r.md")
-		require.Equal(t, "[bundled: references:1]", bundledResourcesHint(&Skill{Path: dir}))
-	})
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := summarizePromptDescription(tt.in)
+			require.Equal(t, tt.want, got)
+			require.LessOrEqual(t, len([]rune(got)), maxPromptDescriptionRunes)
+		})
+	}
 }
 
 func TestToPromptIndex(t *testing.T) {
@@ -630,23 +641,22 @@ func TestToPromptIndex(t *testing.T) {
 		require.Empty(t, ToPromptIndex([]*Skill{}))
 	})
 
-	t.Run("renders one line per skill with compat and bundled hint", func(t *testing.T) {
+	t.Run("renders one line per skill with compat and without path or bundled hints", func(t *testing.T) {
 		t.Parallel()
 		skillDir := filepath.Join(t.TempDir(), "my-skill")
 		scriptsDir := filepath.Join(skillDir, "scripts")
 		require.NoError(t, os.MkdirAll(scriptsDir, 0o755))
 		require.NoError(t, os.WriteFile(filepath.Join(scriptsDir, "run.sh"), []byte("x"), 0o644))
-		require.NoError(t, os.WriteFile(filepath.Join(scriptsDir, "util.sh"), []byte("x"), 0o644))
 		skillFile := filepath.Join(skillDir, "SKILL.md")
 		skill := &Skill{
 			Name:          "my-skill",
-			Description:   "Does things",
+			Description:   "Does things cleanly. Extra detail that belongs on demand.",
 			Compatibility: "tau",
 			Path:          skillDir,
 			SkillFilePath: skillFile,
 		}
 		want := "<available_skills>\n" +
-			"  - my-skill: Does things (" + filepath.ToSlash(skillFile) + ") [compat: tau] [bundled: scripts:2]\n" +
+			"  - my-skill: Does things cleanly. [compat: tau]\n" +
 			"</available_skills>"
 		require.Equal(t, want, ToPromptIndex([]*Skill{skill}))
 	})
@@ -655,7 +665,7 @@ func TestToPromptIndex(t *testing.T) {
 		t.Parallel()
 		skill := &Skill{Name: `a<b`, Description: `say "hi" & 'bye'`, SkillFilePath: "/x/y/SKILL.md"}
 		want := "<available_skills>\n" +
-			"  - a&lt;b: say &quot;hi&quot; &amp; &apos;bye&apos; (/x/y/SKILL.md)\n" +
+			"  - a&lt;b: say &quot;hi&quot; &amp; &apos;bye&apos;\n" +
 			"</available_skills>"
 		require.Equal(t, want, ToPromptIndex([]*Skill{skill}))
 	})
@@ -665,7 +675,7 @@ func TestToPromptIndex(t *testing.T) {
 		on := &Skill{Name: "on", Description: "d", SkillFilePath: "/skills/on/SKILL.md"}
 		off := &Skill{Name: "off", Description: "d", DisableModelInvocation: true, SkillFilePath: "/skills/off/SKILL.md"}
 		got := ToPromptIndex([]*Skill{nil, off, on})
-		require.Equal(t, "<available_skills>\n  - on: d (/skills/on/SKILL.md)\n</available_skills>", got)
+		require.Equal(t, "<available_skills>\n  - on: d\n</available_skills>", got)
 	})
 
 	t.Run("multiple skills keep input order", func(t *testing.T) {
@@ -674,9 +684,28 @@ func TestToPromptIndex(t *testing.T) {
 		b := &Skill{Name: "b", Description: "db", SkillFilePath: "/s/b/SKILL.md"}
 		got := ToPromptIndex([]*Skill{a, b})
 		require.Equal(t,
-			"<available_skills>\n  - a: da (/s/a/SKILL.md)\n  - b: db (/s/b/SKILL.md)\n</available_skills>",
+			"<available_skills>\n  - a: da\n  - b: db\n</available_skills>",
 			got)
 	})
+}
+
+func TestDiscoverSkipsHiddenDirsAndAcceptsLongInstructions(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	hiddenDir := filepath.Join(root, ".system", "internal-skill")
+	require.NoError(t, os.MkdirAll(hiddenDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(hiddenDir, "SKILL.md"), []byte("---\nname: internal-skill\ndescription: Hidden system skill\n---\n\nBody.\n"), 0o644))
+
+	longDir := filepath.Join(root, "detailed-skill")
+	require.NoError(t, os.MkdirAll(longDir, 0o755))
+	body := strings.Repeat("a", 15000)
+	require.NoError(t, os.WriteFile(filepath.Join(longDir, "SKILL.md"), []byte("---\nname: detailed-skill\ndescription: Detailed guide\n---\n\n"+body+"\n"), 0o644))
+
+	found, diags := Discover([]Source{{Root: root, Scope: ScopeProject, Priority: projectNativePriority}})
+	require.False(t, HasErrors(diags))
+	require.Len(t, found, 1)
+	require.Equal(t, "detailed-skill", found[0].Name)
 }
 
 func TestToPromptXML(t *testing.T) {

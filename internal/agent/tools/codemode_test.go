@@ -83,6 +83,62 @@ func TestCodemodeDescriptionDeclaresBuiltinsOnly(t *testing.T) {
 	}
 }
 
+func TestCodemodeDeclarationStripsNestedPropertyDescriptions(t *testing.T) {
+	reg := NewRegistry()
+	err := reg.Register(Tool{
+		Schema: Schema{
+			Name:        "issue",
+			Description: "Create an issue. Detailed second sentence that should not bloat inline declarations.",
+			Parameters: json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"title": {"type": "string", "description": "Verbose property help text"},
+					"description": {"type": "string", "description": "Verbose description field help"}
+				},
+				"required": ["title"]
+			}`),
+		},
+		Source: "builtin",
+		Execute: func(context.Context, json.RawMessage, UIBridge) (Result, error) {
+			return Result{Content: "ok"}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("registering issue: %v", err)
+	}
+
+	tool := newCodemodeTool(reg, CodemodeConfig{Enabled: true, InlineBudgetTokens: 4000}, func(string) NestedCallPolicy {
+		return &stubPolicy{}
+	})
+
+	if !strings.Contains(tool.Schema.Description, "Create an issue.") {
+		t.Fatalf("expected concise first sentence in declaration:\n%s", tool.Schema.Description)
+	}
+	if strings.Contains(tool.Schema.Description, "Detailed second sentence") {
+		t.Fatalf("expected trailing sentences to be omitted from inline declaration:\n%s", tool.Schema.Description)
+	}
+	if strings.Contains(tool.Schema.Description, "Verbose property help text") {
+		t.Fatalf("expected nested property descriptions to be stripped:\n%s", tool.Schema.Description)
+	}
+	// A property literally named "description" must remain in the rendered type.
+	if !strings.Contains(tool.Schema.Description, "description?: string;") {
+		t.Fatalf("expected property named description to survive stripping:\n%s", tool.Schema.Description)
+	}
+}
+
+func TestCodemodeCompactDescriptionListsCallableTools(t *testing.T) {
+	desc := CodemodeCompactDescription([]string{"read", "shell"})
+	if !strings.Contains(desc, "read, shell") {
+		t.Fatalf("expected callable tool names in compact description:\n%s", desc)
+	}
+	if strings.Contains(desc, "declare const tools:") {
+		t.Fatalf("compact description must not embed full TypeScript declarations:\n%s", desc)
+	}
+	if !strings.Contains(desc, "searchTools") {
+		t.Fatalf("compact description should reference searchTools:\n%s", desc)
+	}
+}
+
 func TestCodemodeRunsScriptThroughPolicy(t *testing.T) {
 	policy := &stubPolicy{replies: map[string]string{"read": "package main\nfunc main() {}"}}
 	tool := newTestCodemodeTool(t, codemodeTestConfig(), policy)

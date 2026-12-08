@@ -396,3 +396,33 @@ func TestUnload_ClosesOpenViewsForEveryPlugin(t *testing.T) {
 		t.Errorf("expected 2 views closed on unload, got %d: %v", len(fvr.closed), fvr.closed)
 	}
 }
+
+func TestHasEventSubscribers(t *testing.T) {
+	m := newTestManager(t)
+	if m.HasEventSubscribers() {
+		t.Fatal("expected empty manager to report no event subscribers")
+	}
+
+	// Register a plugin without CapabilityEvents.
+	m.setPluginEntryForTest(&pluginEntry{
+		name:         "tools-only",
+		capabilities: []string{api.CapabilityTools},
+		grpc:         &api.GRPCClient{Client: &mockExtensionServiceClient{}},
+		process:      &fakeProcess{},
+	})
+	if m.HasEventSubscribers() {
+		t.Fatal("expected manager with only tool plugins to report no event subscribers")
+	}
+
+	// Adding an event-capable plugin flips HasEventSubscribers to true.
+	m.setPluginClientForTest("events-plugin", &api.GRPCClient{Client: &mockExtensionServiceClient{}})
+	if !m.HasEventSubscribers() {
+		t.Fatal("expected manager with an event-capable plugin to report subscribers")
+	}
+
+	// Unloading clears subscribers.
+	m.Unload(context.Background())
+	if m.HasEventSubscribers() {
+		t.Fatal("expected unloaded manager to report no event subscribers")
+	}
+}

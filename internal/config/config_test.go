@@ -941,6 +941,71 @@ providers:
 	}
 }
 
+func TestSyncConfigSchemaPreservesReasoningPeekDefaultAcrossReload(t *testing.T) {
+	configDir := t.TempDir()
+	projectDir := t.TempDir()
+	t.Setenv("TAU_CONFIG_DIR", configDir)
+	globalPath := filepath.Join(configDir, "config.yaml")
+
+	writeFile(t, globalPath, `default_provider: acme
+providers:
+  - name: acme
+    base_url: https://acme.example
+    auth:
+      type: none
+`)
+
+	// First load triggers syncConfigSchema to backfill the missing ui block.
+	first, err := LoadConfigFrom(projectDir)
+	if err != nil {
+		t.Fatalf("first LoadConfigFrom() error = %v", err)
+	}
+	if !first.UI.ShowReasoning || first.UI.ReasoningMode() != ReasoningPeek {
+		t.Fatalf("first load UI = %+v (mode=%q), want ShowReasoning=true and ReasoningPeek", first.UI, first.UI.ReasoningMode())
+	}
+
+	// Second load reads back the synced file; it must preserve ReasoningPeek
+	// rather than stamping show_reasoning: false.
+	second, err := LoadConfigFrom(projectDir)
+	if err != nil {
+		t.Fatalf("second LoadConfigFrom() error = %v", err)
+	}
+	if !second.UI.ShowReasoning || second.UI.ReasoningMode() != ReasoningPeek {
+		t.Fatalf("second load UI = %+v (mode=%q), want ShowReasoning=true and ReasoningPeek", second.UI, second.UI.ReasoningMode())
+	}
+
+	// A project-local override still disables reasoning when requested.
+	writeFile(t, filepath.Join(projectDir, ".tau.yaml"), "ui:\n  show_reasoning: false\n")
+	overridden, err := LoadConfigFrom(projectDir)
+	if err != nil {
+		t.Fatalf("overridden LoadConfigFrom() error = %v", err)
+	}
+	if overridden.UI.ShowReasoning || overridden.UI.ReasoningMode() != ReasoningOff {
+		t.Fatalf("overridden UI = %+v (mode=%q), want ShowReasoning=false and ReasoningOff", overridden.UI, overridden.UI.ReasoningMode())
+	}
+
+	// An explicit global show_reasoning: false must never be overwritten.
+	writeFile(t, globalPath, `default_provider: acme
+providers:
+  - name: acme
+    base_url: https://acme.example
+    auth:
+      type: none
+ui:
+  show_reasoning: false
+`)
+	if err := os.Remove(filepath.Join(projectDir, ".tau.yaml")); err != nil {
+		t.Fatalf("remove local config: %v", err)
+	}
+	explicitOff, err := LoadConfigFrom(projectDir)
+	if err != nil {
+		t.Fatalf("explicit-off LoadConfigFrom() error = %v", err)
+	}
+	if explicitOff.UI.ShowReasoning || explicitOff.UI.ReasoningMode() != ReasoningOff {
+		t.Fatalf("explicit-off UI = %+v (mode=%q), want ShowReasoning=false and ReasoningOff", explicitOff.UI, explicitOff.UI.ReasoningMode())
+	}
+}
+
 func writeFile(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

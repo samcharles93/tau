@@ -946,14 +946,29 @@ type schemaBlock struct {
 	zero any
 }
 
+// defaultSchemaConfig returns the Config value used to seed missing top-level
+// struct blocks in syncConfigSchema. Most fields keep their Go zero value so
+// runtime defaults apply, while tri-state booleans whose effective default is
+// true (such as UI.ShowReasoning) carry that default so schema sync does not
+// stamp an explicit false that defeats loadConfigFrom on the next load.
+func defaultSchemaConfig() Config {
+	return Config{
+		UI: UIConfig{
+			ShowReasoning: true,
+		},
+	}
+}
+
 // schemaBlocks reflects over Config's fields to discover every top-level
 // struct-typed block the current binary knows about, along with each
-// block's zero value encoded as a plain YAML-decodable value. Discovering
+// block's default value encoded as a plain YAML-decodable value. Discovering
 // blocks via reflection (rather than a hand-maintained list) means a newly
 // added struct field on Config is picked up automatically the next time
 // this runs, so the schema-sync stays correct without further changes here.
 func schemaBlocks() []schemaBlock {
-	t := reflect.TypeFor[Config]()
+	defaults := defaultSchemaConfig()
+	v := reflect.ValueOf(defaults)
+	t := v.Type()
 	blocks := make([]schemaBlock, 0, t.NumField())
 	for field := range t.Fields() {
 		if field.Type.Kind() != reflect.Struct {
@@ -963,8 +978,8 @@ func schemaBlocks() []schemaBlock {
 		if key == "" || key == "-" {
 			continue
 		}
-		zeroVal := reflect.New(field.Type).Elem().Interface()
-		encoded, err := yaml.Marshal(zeroVal)
+		defaultVal := v.FieldByIndex(field.Index).Interface()
+		encoded, err := yaml.Marshal(defaultVal)
 		if err != nil {
 			continue
 		}

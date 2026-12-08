@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -120,10 +121,30 @@ func (c *Coordinator) llmStreamCallbacks(sessionID, requestID string, reasoningS
 	}
 }
 
+// pluginEventSubscriberChecker is optionally implemented by c.extensionReloader
+// (such as `*plugin.Manager`) so the coordinator can skip marshaling full
+// conversation history when no loaded plugin subscribes to events.
+type pluginEventSubscriberChecker interface {
+	HasEventSubscribers() bool
+}
+
+func (c *Coordinator) hasPluginEventSubscribers() bool {
+	if c.onPluginEvent == nil {
+		return false
+	}
+	if checker, ok := c.extensionReloader.(pluginEventSubscriberChecker); ok {
+		return checker.HasEventSubscribers()
+	}
+	return true
+}
+
 // applyContextPluginHook dispatches the "context" plugin event with the full
 // message list and applies any message modifications, syncing them back to the
 // stored session so they persist across turn iterations.
 func (c *Coordinator) applyContextPluginHook(sessionID string, state chat.ChatSessionState) chat.ChatSessionState {
+	if !c.hasPluginEventSubscribers() {
+		return state
+	}
 	contextResp := c.dispatchPluginRequestResponse("context", sessionID, &api.EventPayload{
 		Kind: &api.EventPayload_Context{Context: &api.ContextPayload{
 			Messages: marshalMessages(state.Messages),
@@ -168,6 +189,9 @@ func (c *Coordinator) maybeAutoCompactTurn(ctx context.Context, sessionID, reque
 // system prompt, modified model ID), along with the original values so the
 // caller can restore them after the call.
 func (c *Coordinator) beforeLLMCallHook(sessionID string, state chat.ChatSessionState, bearerToken string) (map[string]string, chat.ChatSessionState, string, string) {
+	if !c.hasPluginEventSubscribers() {
+		return nil, state, state.SystemPrompt, state.Model.ID
+	}
 	pluginResp := c.dispatchPluginRequestResponse("before_llm_call", sessionID, &api.EventPayload{
 		Kind: &api.EventPayload_BeforeLlmCall{
 			BeforeLlmCall: &api.BeforeLLMCallPayload{
@@ -985,12 +1009,35 @@ func (c *Coordinator) buildToolDefs() []chat.ChatToolDef {
 	allowed := c.allowedTools
 	codemodeOnly := c.codemodeOnly
 	keepDeclared := c.codemodeKeepDeclared
+	denyTools := c.codemodeDenyTools
 	c.mu.Unlock()
 
-	// In codemode-only mode the model sees the scripting tool and nothing
-	// else, apart from anything the config keeps declared. Every other tool
-	// stays registered and reachable from a script: this narrows the offer,
-	// not the registry.
+	filtered := filterToolSchemas(schemas, effective, allowed, codemodeOnly, keepDeclared)
+
+	var codemodeCallable []string
+	if !codemodeOnly {
+		codemodeCallable = codemodeCallableNames(filtered, denyTools)
+	}
+
+	defs := make([]chat.ChatToolDef, len(filtered))
+	for i, s := range filtered {
+		desc := s.Description
+		if !codemodeOnly && s.Name == "codemode" && strings.Contains(desc, "declare const tools:") {
+			desc = tools.CodemodeCompactDescription(codemodeCallable)
+		}
+		defs[i] = chat.ChatToolDef{
+			Type: "function",
+			Function: chat.ChatToolDefFunction{
+				Name:        s.Name,
+				Description: desc,
+				Parameters:  injectSummarySchemaProperty(s.Parameters),
+			},
+		}
+	}
+	return defs
+}
+
+func filterToolSchemas(schemas []tools.Schema, effective, allowed map[string]bool, codemodeOnly bool, keepDeclared []string) []tools.Schema {
 	visible := map[string]bool{"codemode": true}
 	if codemodeOnly {
 		for _, name := range keepDeclared {
@@ -1013,19 +1060,18 @@ func (c *Coordinator) buildToolDefs() []chat.ChatToolDef {
 		}
 		filtered = append(filtered, s)
 	}
+	return filtered
+}
 
-	defs := make([]chat.ChatToolDef, len(filtered))
-	for i, s := range filtered {
-		defs[i] = chat.ChatToolDef{
-			Type: "function",
-			Function: chat.ChatToolDefFunction{
-				Name:        s.Name,
-				Description: s.Description,
-				Parameters:  injectSummarySchemaProperty(s.Parameters),
-			},
+func codemodeCallableNames(filtered []tools.Schema, denyTools []string) []string {
+	names := make([]string, 0, len(filtered))
+	for _, s := range filtered {
+		if s.Name == "codemode" || slices.Contains(denyTools, s.Name) {
+			continue
 		}
+		names = append(names, s.Name)
 	}
-	return defs
+	return names
 }
 
 func mergeToolCallDelta(calls []chat.ChatToolCall, delta chat.ChatToolCallDelta) []chat.ChatToolCall {
@@ -1183,18 +1229,33 @@ func summarizeResultForUI(value string) string {
 // breaks (only collapsing horizontal whitespace runs within each line) so
 // multi-line tool output (ls, grep, etc.) still renders as rows rather than
 // one run-together line in consumers like tui2's expanded tool box.
+var (
+	summarySchemaCacheMu sync.RWMutex
+	summarySchemaCache   = make(map[string]json.RawMessage)
+)
+
+const summarySchemaCacheMaxEntries = 256
+
 // injectSummarySchemaProperty adds an optional "summary" string property to
 // a tool's JSON schema so the model can supply a one-line description of
 // what a given call is doing, surfaced live in the status bar while it
 // runs. Applied centrally in buildToolDefs rather than per-tool so every
-// tool gets it without each definition needing to declare it. Falls back to
-// the unmodified schema if it isn't a JSON object or already declares the
-// property - defensive, since every tool schema is expected to be a plain
-// object and none currently uses this name.
+// tool gets it without each definition needing to declare it. Results are
+// cached by raw input schema so turn iterations avoid redundant JSON
+// round-trips. Falls back to the unmodified schema if it isn't a JSON object
+// or already declares the property.
 func injectSummarySchemaProperty(params json.RawMessage) json.RawMessage {
 	if len(params) == 0 {
 		return params
 	}
+	key := string(params)
+	summarySchemaCacheMu.RLock()
+	cached, hit := summarySchemaCache[key]
+	summarySchemaCacheMu.RUnlock()
+	if hit {
+		return cached
+	}
+
 	var schema map[string]any
 	if err := json.Unmarshal(params, &schema); err != nil {
 		return params
@@ -1208,13 +1269,20 @@ func injectSummarySchemaProperty(params json.RawMessage) json.RawMessage {
 	}
 	props[toolCallSummaryProperty] = map[string]any{
 		"type":        "string",
-		"description": "Optional one-line (<=80 char) description of what this call is doing, shown live in the UI while it runs. Not used by the tool itself.",
+		"description": "One-line UI status (<=80 chars)",
 	}
 	schema["properties"] = props
 	out, err := json.Marshal(schema)
 	if err != nil {
 		return params
 	}
+
+	summarySchemaCacheMu.Lock()
+	if len(summarySchemaCache) >= summarySchemaCacheMaxEntries {
+		clear(summarySchemaCache)
+	}
+	summarySchemaCache[key] = out
+	summarySchemaCacheMu.Unlock()
 	return out
 }
 

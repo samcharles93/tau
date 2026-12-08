@@ -115,11 +115,27 @@ const codemodePluginToolPrefix = "plugin:"
 
 // codemodeIntro introduces the tool in its description, including when not to
 // use it: a model that scripts one trivial call pays more than it saves.
-const codemodeIntro = `Run JavaScript that calls tools. Nested calls never enter the conversation: only the script's output and return value do, so filter large results in the script instead of reading them.
+const codemodeIntro = `Run an async JavaScript body that calls tools via await tools.<name>(args). Nested calls stay out of the conversation: only text(value) or return output reaches you (use console.log for diagnostics). Failed calls reject with Error, so Promise.allSettled keeps successes.
 
-The script is an async function body: await works, return works. Output with text(value) or return; use console.log for diagnostics. Call a tool as await tools.<name>(args). A failed call rejects with an Error, so Promise.allSettled keeps the successes.
+Use for multi-call batches you can filter or summarise, or oversized outputs. Skip for a single simple call or anything needing interactive user confirmation.`
 
-Use it when a task means many calls whose results you can summarise (reading several files, grepping several patterns, checking a list one item at a time), or when one call's output is too large to read and only part of it matters. Don't use it for a single simple call, and don't call anything inside a script that needs the user to confirm mid-way: the user can't see nested calls while the script runs.`
+const codemodeTrailer = "\n\nPlugin and MCP tools are not listed above; find them with searchTools(query), describeTool(name), or ALL_TOOLS."
+
+// CodemodeCompactDescription builds a compact codemode tool description for
+// exposure modes where the model already receives full JSON schemas for direct
+// tools alongside codemode. Instead of repeating TypeScript declarations for
+// every direct tool, it lists the callable tool names.
+func CodemodeCompactDescription(callableTools []string) string {
+	var b strings.Builder
+	b.WriteString(codemodeIntro)
+	if len(callableTools) > 0 {
+		b.WriteString("\n\nCallable via await tools.<name>(args) using the schemas declared above: ")
+		b.WriteString(strings.Join(callableTools, ", "))
+		b.WriteString(".")
+	}
+	b.WriteString(codemodeTrailer)
+	return b.String()
+}
 
 // RegisterCodemodeTool registers the codemode scripting tool. It is a no-op
 // when the config leaves it disabled, so call sites don't need to branch.
@@ -144,7 +160,7 @@ func codemodeDescription(reg *Registry, cfg CodemodeConfig) string {
 	if dropped > 0 {
 		description += fmt.Sprintf("\n\n%d further declared tools are left out for space; searchTools() lists them.", dropped)
 	}
-	return description + "\n\nPlugin and MCP tools are not listed here or above; find them with searchTools(query) or ALL_TOOLS."
+	return description + codemodeTrailer
 }
 
 // newCodemodeSandbox creates the sandbox with explicit host defaults visible at
@@ -257,7 +273,7 @@ func newCodemodeTool(reg *Registry, cfg CodemodeConfig, factory CodemodePolicyFa
 				"properties": {
 					"code": {
 						"type": "string",
-						"description": "JavaScript to run. The body of an async function: await and return both work. Optional first line only (placing it on any later line is an error): // @options: {\"max_output_tokens\": 2000, \"timeout_ms\": 60000}"
+						"description": "Async JS body (await/return work). Optional first line only: // @options: {\"max_output_tokens\": 2000, \"timeout_ms\": 60000}"
 					}
 				},
 				"required": ["code"]
@@ -289,9 +305,79 @@ func codemodeDeclaredTools(reg *Registry, cfg CodemodeConfig) []codemode.ToolSpe
 		if strings.HasPrefix(tool.Source, codemodePluginToolPrefix) && !keep[name] {
 			continue
 		}
-		specs = append(specs, codemodeSpec(tool, nil))
+		specs = append(specs, codemodeDeclaredSpec(tool))
 	}
 	return specs
+}
+
+// codemodeDeclaredSpec converts a tool into a compact declaration-only spec
+// for the codemode description: it keeps a concise first-sentence description
+// and strips verbose nested property descriptions from InputSchema while
+// preserving parameter names, types, enums, required keys, and constraints.
+// Runtime calls still use codemodeSpec with full descriptions so searchTools
+// and describeTool return complete documentation.
+func codemodeDeclaredSpec(tool Tool) codemode.ToolSpec {
+	spec := codemodeSpec(tool, nil)
+	spec.Description = firstSentenceOrLine(tool.Schema.Description)
+	spec.InputSchema = stripSchemaDescriptions(tool.Schema.Parameters)
+	return spec
+}
+
+func firstSentenceOrLine(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if idx := strings.Index(s, ". "); idx > 0 {
+		return s[:idx+1]
+	}
+	return s
+}
+
+func stripSchemaDescriptions(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return raw
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return raw
+	}
+	deleteSchemaDescriptions(doc)
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return raw
+	}
+	return out
+}
+
+func deleteSchemaDescriptions(schema map[string]any) {
+	delete(schema, "description")
+	if props, ok := schema["properties"].(map[string]any); ok {
+		for _, rawProp := range props {
+			if prop, ok := rawProp.(map[string]any); ok {
+				deleteSchemaDescriptions(prop)
+			}
+		}
+	}
+	if defs, ok := schema["$defs"].(map[string]any); ok {
+		for _, rawDef := range defs {
+			if def, ok := rawDef.(map[string]any); ok {
+				deleteSchemaDescriptions(def)
+			}
+		}
+	}
+	if items, ok := schema["items"].(map[string]any); ok {
+		deleteSchemaDescriptions(items)
+	}
+	if extra, ok := schema["additionalProperties"].(map[string]any); ok {
+		deleteSchemaDescriptions(extra)
+	}
+	for _, key := range []string{"oneOf", "anyOf", "allOf"} {
+		if list, ok := schema[key].([]any); ok {
+			for _, rawItem := range list {
+				if item, ok := rawItem.(map[string]any); ok {
+					deleteSchemaDescriptions(item)
+				}
+			}
+		}
+	}
 }
 
 // codemodeCallableTools returns every tool a script may call, routed through

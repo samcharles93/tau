@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 
@@ -17,13 +19,14 @@ import (
 )
 
 const (
-	SkillFileName          = "SKILL.md"
-	SkillFileNameLower     = "skill.md"
-	MaxNameLength          = 64
-	MaxDescriptionLength   = 1024
-	MaxCompatibilityLength = 500
-	MaxInstructionsLength  = 10000
-	maxDiscoveryDepth      = 6
+	SkillFileName             = "SKILL.md"
+	SkillFileNameLower        = "skill.md"
+	MaxNameLength             = 64
+	MaxDescriptionLength      = 1024
+	MaxCompatibilityLength    = 500
+	MaxInstructionsLength     = 32000
+	maxPromptDescriptionRunes = 140
+	maxDiscoveryDepth         = 6
 
 	userInteropPriority    = 10
 	userLegacyPriority     = 20
@@ -336,32 +339,95 @@ func HasErrors(diagnostics []Diagnostic) bool {
 	return false
 }
 
-// bundledResourcesHint returns a compact hint about bundled resources
-// (scripts/, references/, assets/) found in the skill directory. Per the
-// Agent Skills spec, this is Tier 1 metadata - it surfaces resource
-// existence without eagerly loading any of them.
-func bundledResourcesHint(skill *Skill) string {
-	if skill == nil || skill.Path == "" {
+// summarizePromptDescription condenses a skill description to a single-line
+// summary for the tier-1 prompt index: the first sentence when it fits within
+// maxPromptDescriptionRunes, or a word-boundary truncation with an ellipsis
+// otherwise.
+func summarizePromptDescription(desc string) string {
+	cleaned := strings.Join(strings.Fields(desc), " ")
+	if cleaned == "" {
 		return ""
 	}
-	var hints []string
-	for _, dir := range []string{"scripts", "references", "assets"} {
-		entries, err := os.ReadDir(filepath.Join(skill.Path, dir))
-		if err != nil || len(entries) == 0 {
+	if sentence, ok := firstSentence(cleaned); ok && utf8.RuneCountInString(sentence) <= maxPromptDescriptionRunes {
+		return sentence
+	}
+	return truncateRunesAtWord(cleaned, maxPromptDescriptionRunes)
+}
+
+// firstSentence extracts the first sentence from a whitespace-normalized string
+// when a sentence terminator ('.', '!', or '?') is followed by a space or ends
+// the string. Common abbreviations and numeric list markers are skipped.
+func firstSentence(s string) (string, bool) {
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '.', '!', '?':
+			if i+1 < len(s) && s[i+1] != ' ' {
+				continue
+			}
+			candidate := s[:i+1]
+			if s[i] == '.' && (endsWithAbbreviation(candidate) || endsWithListNumber(candidate)) {
+				continue
+			}
+			return candidate, true
+		}
+	}
+	return "", false
+}
+
+func endsWithAbbreviation(s string) bool {
+	lower := strings.ToLower(s)
+	for _, abbr := range []string{"e.g.", "i.e.", "etc.", "vs."} {
+		if !strings.HasSuffix(lower, abbr) {
 			continue
 		}
-		hints = append(hints, fmt.Sprintf("%s:%d", dir, len(entries)))
+		prefixLen := len(lower) - len(abbr)
+		if prefixLen == 0 {
+			return true
+		}
+		prev := lower[prefixLen-1]
+		if prev == ' ' || prev == '(' || prev == '"' || prev == '\'' {
+			return true
+		}
 	}
-	if len(hints) == 0 {
-		return ""
+	return false
+}
+
+func endsWithListNumber(s string) bool {
+	j := len(s) - 2
+	if j < 0 || s[j] < '0' || s[j] > '9' {
+		return false
 	}
-	return fmt.Sprintf("[bundled: %s]", strings.Join(hints, ", "))
+	for j >= 0 && s[j] >= '0' && s[j] <= '9' {
+		j--
+	}
+	return j < 0 || s[j] == ' ' || s[j] == '('
+}
+
+func truncateRunesAtWord(s string, maxRunes int) string {
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	limit := maxRunes - 1
+	cut := limit
+	for cut > 0 && !unicode.IsSpace(runes[cut]) {
+		cut--
+	}
+	if cut == 0 {
+		cut = limit
+	}
+	trimmed := strings.TrimRight(string(runes[:cut]), " ,;:-")
+	if trimmed == "" {
+		trimmed = string(runes[:limit])
+	}
+	return trimmed + "…"
 }
 
 // ToPromptIndex renders the skill catalog as a compact, scannable
 // one-line-per-skill index (Tier 1 of progressive disclosure per the
-// Agent Skills spec). The agent can quickly scan name + description,
-// then use read to load the full SKILL.md if relevant.
+// Agent Skills spec). Each entry lists the skill name and a concise
+// single-line summary; full instructions are loaded on demand by name
+// through the skill tool.
 func ToPromptIndex(skillSet []*Skill) string {
 	if len(skillSet) == 0 {
 		return ""
@@ -374,16 +440,12 @@ func ToPromptIndex(skillSet []*Skill) string {
 			continue
 		}
 		line := fmt.Sprintf(
-			"  - %s: %s (%s)",
+			"  - %s: %s",
 			escapeXML(skill.Name),
-			escapeXML(skill.Description),
-			escapeXML(filepath.ToSlash(skill.SkillFilePath)),
+			escapeXML(summarizePromptDescription(skill.Description)),
 		)
 		if skill.Compatibility != "" {
 			line += fmt.Sprintf(" [compat: %s]", escapeXML(skill.Compatibility))
-		}
-		if hint := bundledResourcesHint(skill); hint != "" {
-			line += fmt.Sprintf(" %s", hint)
 		}
 		line += "\n"
 		builder.WriteString(line)
@@ -644,16 +706,15 @@ func quoteClosed(value string) bool {
 }
 
 func shouldSkipDir(path, root, name string) bool {
-	if name == ".git" || name == "node_modules" {
-		return true
-	}
-
 	relative, err := filepath.Rel(root, path)
 	if err != nil {
 		return false
 	}
 	if relative == "." {
 		return false
+	}
+	if strings.HasPrefix(name, ".") || name == "node_modules" {
+		return true
 	}
 	depth := strings.Count(filepath.ToSlash(relative), "/") + 1
 	return depth > maxDiscoveryDepth

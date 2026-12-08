@@ -442,6 +442,23 @@ func (m *Manager) ExecutePluginTool(ctx context.Context, pluginName, toolName st
 	}, nil
 }
 
+// HasEventSubscribers reports whether at least one loaded plugin advertises
+// CapabilityEvents. Callers can check this before marshaling large event
+// payloads (such as full conversation history) when no plugin will receive
+// them.
+func (m *Manager) HasEventSubscribers() bool {
+	snap := m.snapshot.Load()
+	if snap == nil {
+		return false
+	}
+	for _, name := range snap.order {
+		if pe := snap.entries[name]; pe != nil && pe.hasCapability(api.CapabilityEvents) {
+			return true
+		}
+	}
+	return false
+}
+
 // DispatchEvent sends a lifecycle event with a typed payload to all plugins
 // that advertise event support. Plugins are dispatched to concurrently
 // (bounded by maxParallelEventDispatch), each under its own per-plugin
@@ -464,6 +481,10 @@ func (m *Manager) DispatchEvent(ctx context.Context, event, sessionID string, pa
 			continue
 		}
 		targets = append(targets, pe)
+	}
+
+	if len(targets) == 0 {
+		return nil
 	}
 
 	m.cfg.Logger.Debug("plugin manager: dispatching event", "event", event, "session_id", sessionID, "plugin_count", len(targets))
