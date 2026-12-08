@@ -24,6 +24,7 @@ const (
 	overlayChildTranscript
 	overlaySessionTree
 	overlayContextMenu
+	overlayModeMenu
 	overlayPalette
 	overlayCompletions // soft overlay — documented here, dispatched outside this registry
 )
@@ -70,6 +71,7 @@ func (m *model) overlayPrecedence() []overlaySlot {
 		{overlayChildTranscript, childTranscriptOverlay{m}, true},
 		{overlaySessionTree, sessionTreeOverlay{m}, true},
 		{overlayContextMenu, contextMenuOverlay{m}, true},
+		{overlayModeMenu, modeMenuOverlay{m}, true},
 		{overlayPalette, paletteOverlay{m}, true},
 	}
 }
@@ -166,6 +168,16 @@ func (o contextMenuOverlay) handleKey(m *model, msg tea.KeyPressMsg) (tea.Cmd, b
 }
 
 func (o contextMenuOverlay) close(m *model) { m.contextMenu = nil }
+
+type modeMenuOverlay struct{ m *model }
+
+func (o modeMenuOverlay) active() bool { return o.m.modeMenu != nil }
+
+func (o modeMenuOverlay) handleKey(m *model, msg tea.KeyPressMsg) (tea.Cmd, bool) {
+	return m.handleModeMenuKey(msg), true
+}
+
+func (o modeMenuOverlay) close(m *model) { m.modeMenu = nil }
 
 type paletteOverlay struct{ m *model }
 

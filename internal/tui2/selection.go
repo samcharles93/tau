@@ -90,34 +90,46 @@ func (s *selectionState) bounds() (lo, hi int, ok bool) {
 // View()'s geometry) keeps hit-testing correct even if the event arrives
 // before the next render - cheap enough since it only runs per mouse event,
 // not per frame.
-func (m *model) handleMousePress(x, y int) tea.Cmd {
-	// A left-click while the /help overlay is open resolves against it -
-	// see handleHelpOverlayClick - before anything underneath (context
-	// menu, tool boxes) ever sees the click.
-	if m.helpOverlay != nil {
-		return m.handleHelpOverlayClick(x, y)
-	}
+func (g layoutGeometry) hitModeBadge(x, y int) bool {
+	return y == g.inputStartY && g.modeBadgeStartX >= 0 && x >= g.modeBadgeStartX && x < g.modeBadgeEndX
+}
 
-	// A left-click while a context menu is open resolves against the menu
-	// itself - inside its bounds activates whatever's under the click,
-	// outside closes it - and never also fires the region's own press
-	// action underneath (e.g. re-focusing a different tool box).
+func (m *model) handleOverlayMousePress(x, y int) (tea.Cmd, bool) {
+	if m.helpOverlay != nil {
+		return m.handleHelpOverlayClick(x, y), true
+	}
 	if m.contextMenu != nil {
-		return m.handleContextMenuClick(x, y)
+		return m.handleContextMenuClick(x, y), true
+	}
+	if m.modeMenu != nil {
+		return m.handleModeMenuClick(x, y), true
+	}
+	return nil, false
+}
+
+func (m *model) pressToolsArea(geom layoutGeometry, y int) {
+	m.clearAllSelections()
+	m.dragRegion = dragTools
+	m.toolsSel.press(y)
+	for _, tb := range geom.toolBoxes {
+		if y >= tb.startY && y <= tb.endY {
+			m.focusedTool = m.findLiveTool(tb.id)
+			break
+		}
+	}
+}
+
+func (m *model) handleMousePress(x, y int) tea.Cmd {
+	// A left-click while an interactive overlay is open resolves against it
+	// before anything underneath ever sees the click.
+	if cmd, handled := m.handleOverlayMousePress(x, y); handled {
+		return cmd
 	}
 
 	geom := m.computeLayout()
 
 	if y >= geom.toolsStartY && y <= geom.toolsEndY {
-		m.clearAllSelections()
-		m.dragRegion = dragTools
-		m.toolsSel.press(y)
-		for _, tb := range geom.toolBoxes {
-			if y >= tb.startY && y <= tb.endY {
-				m.focusedTool = m.findLiveTool(tb.id)
-				break
-			}
-		}
+		m.pressToolsArea(geom, y)
 		return nil
 	}
 
@@ -131,6 +143,11 @@ func (m *model) handleMousePress(x, y int) tea.Cmd {
 		if idx, ok := m.logicalLineAtRow(row); ok {
 			m.viewportSel.press(idx)
 		}
+
+	case geom.hitModeBadge(x, y):
+		m.clearAllSelections()
+		m.openModeMenu()
+		return nil
 
 	case y >= geom.inputStartY && y <= geom.inputEndY:
 		m.clearAllSelections()
@@ -164,7 +181,7 @@ func (m *model) handleMousePress(x, y int) tea.Cmd {
 func (m *model) handleMouseDrag(x, y int) {
 	// A context menu is never a drag target - defensive guard, since a
 	// menu never sets m.dragRegion itself.
-	if m.contextMenu != nil {
+	if m.contextMenu != nil || m.modeMenu != nil {
 		return
 	}
 	switch m.dragRegion {
@@ -236,6 +253,15 @@ func (m *model) handleMouseRelease() tea.Cmd {
 	case dragInput:
 		return m.finalizeSelection(&m.inputSel, m.inputSelectionText, "")
 	case dragStatus:
+		if !m.statusSel.dragging {
+			anchor := m.statusSel.anchor
+			m.statusSel.clear()
+			geom := m.computeLayout()
+			if geom.modelNameStartX >= 0 && anchor >= geom.modelNameStartX && anchor < geom.modelNameEndX {
+				return m.openModelPalette()
+			}
+			return nil
+		}
 		return m.finalizeSelection(&m.statusSel, m.statusSelectionText, "")
 	case dragTools:
 		// A plain click (no drag) is the pre-existing focus/expand-toggle

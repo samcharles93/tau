@@ -278,6 +278,10 @@ type model struct {
 	// open - mirrors activePrompt's nil-sentinel idiom.
 	contextMenu *contextMenu
 
+	// modeMenu is the currently open input-mode selector popover anchored to
+	// the composer's top-left mode badge, or nil if none is open.
+	modeMenu *modeMenuState
+
 	// diffViewer is the currently open "View diff" overlay, or nil if none
 	// is open - same nil-sentinel idiom as contextMenu.
 	diffViewer *diffViewerState
@@ -361,9 +365,13 @@ type layoutGeometry struct {
 	toolsStartY    int
 	toolsEndY      int
 
-	inputStartY int
-	inputEndY   int
-	statusY     int
+	inputStartY     int
+	inputEndY       int
+	modeBadgeStartX int // inclusive cell col of " <title> " on inputStartY (-1 when absent)
+	modeBadgeEndX   int // exclusive cell col of " <title> " on inputStartY
+	statusY         int
+	modelNameStartX int // inclusive cell col of m.modelName on statusY (-1 when absent)
+	modelNameEndX   int // exclusive cell col of m.modelName on statusY
 }
 
 func newModel(
@@ -774,6 +782,9 @@ func (m *model) View() tea.View {
 	if m.contextMenu != nil {
 		base = m.compositeContextMenu(base)
 	}
+	if m.modeMenu != nil {
+		base = m.compositeModeMenu(base, geom.modeBadgeStartX, geom.inputStartY)
+	}
 	if m.diffViewer != nil {
 		base = m.compositeDiffViewer(base)
 	}
@@ -932,6 +943,8 @@ func (m *model) computeLayout() layoutGeometry {
 	g.chromeStr = chromeStr
 	g.panelSepStr = panelSepStr
 	g.topPadding = topPadding
+	g.modeBadgeStartX, g.modeBadgeEndX = inputModeBadgeBounds(m.width, m.inputModeTitle())
+	g.modelNameStartX, g.modelNameEndX = statusBarModelBounds(statusStr, m.modelName)
 	recordChromeGeometry(&g, chromeRender{
 		viewportHeight: viewportHeight,
 		toolsStr:       toolsStr,
