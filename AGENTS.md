@@ -141,7 +141,7 @@ internal/app/ (orchestration: creates eventbus.Bus, wires subsystems as Clients)
         ├─► internal/agent/coordinator.go (agentic turn loop)
         │       │
         │       ├─► internal/agent/tools/ (built-in tools + registry)
-        │       ├─► internal/codemode/ (JS sandbox: model-written scripts calling those tools)
+        │       ├─► github.com/samcharles93/ai-sdk/codemode (external JS sandbox: QuickJS-WASI under wazero)
         │       ├─► internal/plugin/ (extension loading + execution)
         │       ├─► internal/skills/ (SKILL.md discovery)
         │       └─► internal/chat/ (types, commands, events)
@@ -448,12 +448,13 @@ Use this section to quickly find the right files for a given change.
     diffs without re-reading files from disk.
 - `internal/agent/tools/builtin.go` - `RegisterBuiltins()` - registers all built-in tools
 - `internal/agent/tools/codemode.go` - `codemode` tool: model-written JavaScript that calls the other tools. Scripts
-  run in `internal/codemode` (a leaf package: goja sandbox, prelude globals, declaration rendering, result formatting).
-  Every nested call routes through `NestedCallPolicy`, which the coordinator implements in
-  `internal/agent/coordinator_codemode.go` (`resolveToolName`, registry lookup, `CodemodeDenyTools`, `toolAllowed`, the
-  plugin `before_tool_exec` hook, then `tool.Execute`), so a call made from a script passes the same gates as a direct
-  one. `Result.Details` carries `CodemodeDetails` (script, per-call status and durations) for the TUI. Over-budget output
-  spills to a temp file, the same contract `shell` uses.
+  run in `github.com/samcharles93/ai-sdk/codemode` (QuickJS-WASI under wazero: heap-capped sandbox, prelude globals,
+  declaration rendering, rune-safe result formatting). Every nested call stays host-side and routes through
+  `NestedCallPolicy`, which the coordinator implements in `internal/agent/coordinator_codemode.go` (`resolveToolName`,
+  registry lookup, `CodemodeDenyTools`, `toolAllowed`, the plugin `before_tool_exec` hook, then `tool.Execute`), so a
+  call made from a script passes the same gates as a direct one. `Result.Details` carries `CodemodeDetails` (script,
+  per-call status and durations) for the TUI. Over-budget output spills to a temp file, the same contract `shell` uses.
+  `codemode.ErrNoCapacity` maps to `codemode_no_capacity` rather than `invalid_params`.
 - `internal/agent/tools/read.go` - File reading tool
 - `internal/agent/tools/write.go` - File writing tool (queued via MutationQueue)
 - `internal/agent/tools/edit.go` - File editing tool (queued via MutationQueue)
@@ -586,8 +587,9 @@ Use this section to quickly find the right files for a given change.
     compacting every turn; `autoCompactWarnings` and a once-per-session notification say so. `CheckAll` rejects a
     negative reserve or a malformed `model_overrides` key.
 - `internal/config/codemode.go` - `CodemodeConfig` (the `codemode:` block): enabled, mode (`on`/`only`), timeout,
-  output and declaration budgets, call and concurrency caps, deny list and keep-declared list. `WithDefaults()` is the
-  single source of the numbers, `CodemodeEnabledFromEnv()` reads `TAU_CODEMODE`, and `codemodeWarnings()` feeds
+  output and declaration budgets, call and concurrency caps, `memory_bytes`, `max_scripts`, `admission_wait`, deny list,
+  and keep-declared list. `WithDefaults()` is the single source of the numbers, `CodemodeEnabledFromEnv()` reads
+  `TAU_CODEMODE`, `CodemodeMaxWorkersFromEnv()` reads `TAU_CODEMODE_MAX_WORKERS`, and `codemodeWarnings()` feeds
   `tau config check`.
 - Config file: `~/.config/tau/config.yaml` (global), `.tau.yaml` (project-local)
 

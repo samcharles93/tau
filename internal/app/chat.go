@@ -857,6 +857,9 @@ func codemodeSettings(cfg coordinatorConfig) tauconfig.CodemodeConfig {
 	if enabled, ok := tauconfig.CodemodeEnabledFromEnv(); ok {
 		resolved.Enabled = enabled
 	}
+	if workers, ok := tauconfig.CodemodeMaxWorkersFromEnv(); ok {
+		resolved.MaxScripts = workers
+	}
 	return resolved
 }
 
@@ -876,6 +879,9 @@ func registerCodemodeTool(registry *tools.Registry, cfg coordinatorConfig, coord
 		InlineBudgetTokens: codemodeCfg.InlineBudgetTokens,
 		MaxToolCalls:       codemodeCfg.MaxToolCalls,
 		MaxConcurrency:     codemodeCfg.MaxConcurrency,
+		MemoryBytes:        codemodeCfg.MemoryBytes,
+		MaxScripts:         codemodeCfg.MaxScripts,
+		AdmissionWait:      codemodeCfg.AdmissionWait,
 		DenyTools:          codemodeCfg.DenyTools,
 		DeclareTools:       codemodeCfg.KeepDeclared,
 	}, coordinator.CodemodePolicy); err != nil {

@@ -18,6 +18,9 @@ codemode:
   inline_budget_tokens: 3000
   max_tool_calls: 100
   max_concurrency: 4
+  memory_bytes: 67108864
+  max_scripts: 2
+  admission_wait: 60s
   deny_tools:
     - codemode
     - agent

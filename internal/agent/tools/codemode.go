@@ -5,12 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/samcharles93/tau/internal/codemode"
+	"github.com/samcharles93/ai-sdk/codemode"
 )
 
 // CodemodeDetails is carried in Result.Details by the codemode tool, so a
@@ -92,6 +93,12 @@ type CodemodeConfig struct {
 	MaxToolCalls int
 	// MaxConcurrency caps in-flight nested calls per script.
 	MaxConcurrency int
+	// MemoryBytes caps the guest VM heap per script.
+	MemoryBytes int64
+	// MaxScripts caps concurrent scripts across the sandbox.
+	MaxScripts int
+	// AdmissionWait caps how long a script queues for a free worker slot.
+	AdmissionWait time.Duration
 	// DenyTools names tools a script may not call.
 	DenyTools []string
 	// DeclareTools names tools that stay declared in the description even
@@ -140,15 +147,49 @@ func codemodeDescription(reg *Registry, cfg CodemodeConfig) string {
 	return description + "\n\nPlugin and MCP tools are not listed here or above; find them with searchTools(query) or ALL_TOOLS."
 }
 
-// newCodemodeTool assembles the tool around the sandbox it runs scripts in.
-func newCodemodeTool(reg *Registry, cfg CodemodeConfig, factory CodemodePolicyFactory) Tool {
-	description := codemodeDescription(reg, cfg)
-
-	sandbox := codemode.New(nil, codemode.Config{
+// newCodemodeSandbox creates the sandbox with explicit host defaults visible at
+// the wiring site.
+func newCodemodeSandbox(cfg CodemodeConfig) *codemode.Sandbox {
+	memoryBytes := cfg.MemoryBytes
+	if memoryBytes <= 0 {
+		memoryBytes = codemode.DefaultMemoryBytes
+	}
+	executions := cfg.MaxScripts
+	if executions <= 0 {
+		executions = codemode.DefaultExecutions
+	}
+	admissionWait := cfg.AdmissionWait
+	if admissionWait <= 0 {
+		admissionWait = codemode.DefaultAdmissionWait
+	}
+	return codemode.New(nil, codemode.Config{
 		Timeout:        cfg.Timeout,
 		MaxCalls:       cfg.MaxToolCalls,
 		MaxConcurrency: cfg.MaxConcurrency,
+		MemoryBytes:    memoryBytes,
+		Executions:     executions,
+		AdmissionWait:  admissionWait,
 	})
+}
+
+// codemodeExecuteError maps a sandbox transport error to an in-band tool result.
+func codemodeExecuteError(err error) Result {
+	if errors.Is(err, codemode.ErrNoCapacity) {
+		return Result{
+			Content:   "codemode call failed: another script is still running and no worker slot became free (" + err.Error() + ")",
+			IsError:   true,
+			ErrorKind: "codemode_no_capacity",
+		}
+	}
+	// A malformed or oversized script is the model's problem to fix, so it
+	// comes back as a tool error rather than a Go error.
+	return Result{Content: "codemode call failed: " + err.Error(), IsError: true, ErrorKind: "invalid_params"}
+}
+
+// newCodemodeTool assembles the tool around the sandbox it runs scripts in.
+func newCodemodeTool(reg *Registry, cfg CodemodeConfig, factory CodemodePolicyFactory) Tool {
+	description := codemodeDescription(reg, cfg)
+	sandbox := newCodemodeSandbox(cfg)
 	stores := &codemodeStores{values: make(map[string]map[string]json.RawMessage)}
 
 	exec := func(ctx context.Context, params json.RawMessage, ui UIBridge) (Result, error) {
@@ -179,10 +220,8 @@ func newCodemodeTool(reg *Registry, cfg CodemodeConfig, factory CodemodePolicyFa
 			OnCall:          codemodeProgress(ui),
 		})
 		if err != nil {
-			// A malformed or oversized script is the model's problem to fix, so
-			// it comes back as a tool error rather than a Go error.
-			//nolint:nilerr // folded into the in-band rejection so the model sees a retryable message
-			return Result{Content: "codemode call failed: " + err.Error(), IsError: true, ErrorKind: "invalid_params"}, nil
+			//nolint:nilerr // folded into an in-band tool error so the model sees a retryable message
+			return codemodeExecuteError(err), nil
 		}
 		if res.StoreWrites != nil {
 			stores.apply(sessionID, res.StoreWrites)
@@ -218,7 +257,7 @@ func newCodemodeTool(reg *Registry, cfg CodemodeConfig, factory CodemodePolicyFa
 				"properties": {
 					"code": {
 						"type": "string",
-						"description": "JavaScript to run. The body of an async function: await and return both work. Optional first line: // @options: {\"max_output_tokens\": 2000, \"timeout_ms\": 60000}"
+						"description": "JavaScript to run. The body of an async function: await and return both work. Optional first line only (placing it on any later line is an error): // @options: {\"max_output_tokens\": 2000, \"timeout_ms\": 60000}"
 					}
 				},
 				"required": ["code"]
@@ -353,9 +392,7 @@ func (s *codemodeStores) apply(sessionID string, writes *codemode.StoreWrites) {
 		values = make(map[string]json.RawMessage)
 		s.values[sessionID] = values
 	}
-	for key, value := range writes.Set {
-		values[key] = value
-	}
+	maps.Copy(values, writes.Set)
 	for _, key := range writes.Delete {
 		delete(values, key)
 	}

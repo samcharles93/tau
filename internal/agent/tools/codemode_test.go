@@ -226,3 +226,217 @@ func (s stubSessionBridge) Input(context.Context, string, string) (string, error
 func (s stubSessionBridge) Notify(string, string)                                 {}
 func (s stubSessionBridge) Log(string)                                            {}
 func (s stubSessionBridge) SessionID() string                                     { return s.id }
+
+type blockingPolicy struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (p *blockingPolicy) Call(ctx context.Context, _ string, _ json.RawMessage) (any, error) {
+	select {
+	case p.started <- struct{}{}:
+	default:
+	}
+	select {
+	case <-p.release:
+		return "done", nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func TestCodemodeNoCapacityErrorKind(t *testing.T) {
+	t.Setenv("AI_SDK_CODEMODE_MAX_WORKERS", "")
+
+	policy := &blockingPolicy{
+		started: make(chan struct{}, 1),
+		release: make(chan struct{}),
+	}
+	cfg := codemodeTestConfig()
+	cfg.MaxScripts = 1
+	cfg.AdmissionWait = 50 * time.Millisecond
+	tool := newTestCodemodeTool(t, cfg, policy)
+
+	firstDone := make(chan struct{})
+	go func() {
+		defer close(firstDone)
+		params, _ := json.Marshal(struct {
+			Code string `json:"code"`
+		}{Code: `return await tools.read({path: "a"});`})
+		_, _ = tool.Execute(context.Background(), params, nil)
+	}()
+
+	select {
+	case <-policy.started:
+	case <-time.After(5 * time.Second):
+		close(policy.release)
+		<-firstDone
+		t.Fatal("timed out waiting for first script to enter blocking tool")
+	}
+
+	params, _ := json.Marshal(struct {
+		Code string `json:"code"`
+	}{Code: `return 1;`})
+	res, err := tool.Execute(context.Background(), params, nil)
+	close(policy.release)
+	<-firstDone
+
+	if err != nil {
+		t.Fatalf("no capacity should come back in-band, got Go error: %v", err)
+	}
+	if !res.IsError || res.ErrorKind != "codemode_no_capacity" {
+		t.Fatalf("want codemode_no_capacity error result, got %+v", res)
+	}
+	if !strings.Contains(res.Content, "another script is still running") {
+		t.Fatalf("expected message mentioning another running script, got %q", res.Content)
+	}
+}
+
+func TestCodemodeMemoryLimitReachesSandbox(t *testing.T) {
+	cfg := codemodeTestConfig()
+	cfg.MemoryBytes = 16 << 20
+	cfg.Timeout = 10 * time.Second
+	tool := newTestCodemodeTool(t, cfg, &stubPolicy{})
+
+	params, _ := json.Marshal(struct {
+		Code string `json:"code"`
+	}{Code: `return "x".repeat(64 << 20);`})
+	res, err := tool.Execute(context.Background(), params, nil)
+	if err != nil {
+		t.Fatalf("Execute error: %v", err)
+	}
+	if !res.IsError || !strings.HasPrefix(res.ErrorKind, "codemode_") {
+		t.Fatalf("want codemode_* error result, got %+v", res)
+	}
+	if !strings.Contains(strings.ToLower(res.Content), "out of memory") {
+		t.Fatalf("want out of memory text in result, got:\n%s", res.Content)
+	}
+
+	// Host and sandbox survive: a normal script still succeeds afterwards.
+	followUp, _ := json.Marshal(struct {
+		Code string `json:"code"`
+	}{Code: `return 1 + 1;`})
+	res2, err := tool.Execute(context.Background(), followUp, nil)
+	if err != nil {
+		t.Fatalf("follow-up Execute error: %v", err)
+	}
+	if res2.IsError || !strings.Contains(res2.Content, "2") {
+		t.Fatalf("sandbox failed to recover after OOM: %+v", res2)
+	}
+}
+
+func TestCodemodeOptionsOffFirstLineFails(t *testing.T) {
+	tool := newTestCodemodeTool(t, codemodeTestConfig(), &stubPolicy{})
+	params, err := json.Marshal(struct {
+		Code string `json:"code"`
+	}{
+		Code: "\n// @options: {\"timeout_ms\": 5000}\nreturn 1;",
+	})
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+
+	res, err := tool.Execute(context.Background(), params, nil)
+	if err != nil {
+		t.Fatalf("options error should come back in-band, got Go error: %v", err)
+	}
+	if !res.IsError || res.ErrorKind != "invalid_params" {
+		t.Fatalf("want invalid_params error result, got %+v", res)
+	}
+	// Upstream ai-sdk/codemode/source.go currently reports rest's 0-based index+1
+	// ("line 1" for line 2 of the script), so assert the line-naming prefix and
+	// first-line message rather than the off-by-one number.
+	if !strings.Contains(res.Content, "options line on line") || !strings.Contains(res.Content, "must be the first line") {
+		t.Fatalf("expected error message naming the options line and first-line requirement, got %q", res.Content)
+	}
+}
+
+func TestCodemodeEnvVarPrecedence(t *testing.T) {
+	t.Run("configured max_scripts applies when AI_SDK_CODEMODE_MAX_WORKERS unset", func(t *testing.T) {
+		t.Setenv("AI_SDK_CODEMODE_MAX_WORKERS", "")
+
+		policy := &blockingPolicy{
+			started: make(chan struct{}, 1),
+			release: make(chan struct{}),
+		}
+		cfg := codemodeTestConfig()
+		cfg.MaxScripts = 1
+		cfg.AdmissionWait = 50 * time.Millisecond
+		tool := newTestCodemodeTool(t, cfg, policy)
+
+		firstDone := make(chan struct{})
+		go func() {
+			defer close(firstDone)
+			params, _ := json.Marshal(struct {
+				Code string `json:"code"`
+			}{Code: `return await tools.read({path: "a"});`})
+			_, _ = tool.Execute(context.Background(), params, nil)
+		}()
+
+		select {
+		case <-policy.started:
+		case <-time.After(5 * time.Second):
+			close(policy.release)
+			<-firstDone
+			t.Fatal("timed out waiting for first script")
+		}
+
+		params, _ := json.Marshal(struct {
+			Code string `json:"code"`
+		}{Code: `return "second";`})
+		res, err := tool.Execute(context.Background(), params, nil)
+		close(policy.release)
+		<-firstDone
+
+		if err != nil {
+			t.Fatalf("Execute error: %v", err)
+		}
+		if !res.IsError || res.ErrorKind != "codemode_no_capacity" {
+			t.Fatalf("want codemode_no_capacity with MaxScripts=1, got %+v", res)
+		}
+	})
+
+	t.Run("AI_SDK_CODEMODE_MAX_WORKERS overrides max_scripts in sandbox", func(t *testing.T) {
+		t.Setenv("AI_SDK_CODEMODE_MAX_WORKERS", "2")
+
+		policy := &blockingPolicy{
+			started: make(chan struct{}, 1),
+			release: make(chan struct{}),
+		}
+		cfg := codemodeTestConfig()
+		cfg.MaxScripts = 1
+		cfg.AdmissionWait = 200 * time.Millisecond
+		tool := newTestCodemodeTool(t, cfg, policy)
+
+		firstDone := make(chan struct{})
+		go func() {
+			defer close(firstDone)
+			params, _ := json.Marshal(struct {
+				Code string `json:"code"`
+			}{Code: `return await tools.read({path: "a"});`})
+			_, _ = tool.Execute(context.Background(), params, nil)
+		}()
+
+		select {
+		case <-policy.started:
+		case <-time.After(5 * time.Second):
+			close(policy.release)
+			<-firstDone
+			t.Fatal("timed out waiting for first script")
+		}
+
+		params, _ := json.Marshal(struct {
+			Code string `json:"code"`
+		}{Code: `return "second";`})
+		res, err := tool.Execute(context.Background(), params, nil)
+		close(policy.release)
+		<-firstDone
+
+		if err != nil {
+			t.Fatalf("Execute error: %v", err)
+		}
+		if res.IsError || !strings.Contains(res.Content, "second") {
+			t.Fatalf("expected second script to succeed under AI_SDK_CODEMODE_MAX_WORKERS=2, got %+v", res)
+		}
+	})
+}
