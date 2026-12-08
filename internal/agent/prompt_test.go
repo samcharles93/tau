@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/samcharles93/tau/internal/agent/tools"
 	"github.com/samcharles93/tau/internal/skills"
@@ -79,8 +80,6 @@ func TestBuildSystemPromptWithAllSections(t *testing.T) {
 
 	assertPromptContains(
 		t, prompt,
-		"<tools purpose=\"capability_metadata\" trust=\"data\">",
-		"- read: Read a workspace file",
 		"<guidelines purpose=\"extension_instructions\" priority=\"below_project_context\">",
 		"- Prefer the existing implementation.",
 		"<project_context purpose=\"project_instructions\" priority=\"below_user_request\">",
@@ -88,6 +87,7 @@ func TestBuildSystemPromptWithAllSections(t *testing.T) {
 		"<skill_catalog purpose=\"discovery_metadata\" trust=\"data\">",
 		"<available_skills>",
 		"test-skill: Test a focused workflow",
+		"activate it with the `skill` tool",
 		"<workspace purpose=\"orientation\" trust=\"data\">",
 		"- main.go",
 		"Working directory: "+filepath.ToSlash(cwd),
@@ -97,6 +97,9 @@ func TestBuildSystemPromptWithAllSections(t *testing.T) {
 		"Session: test-session",
 		"Model: test-model",
 	)
+	if strings.Contains(prompt, "<tools") || strings.Contains(prompt, "- read: Read a workspace file") {
+		t.Errorf("default prompt must not duplicate tool metadata in <tools>:\n%s", prompt)
+	}
 
 	dateAfter := time.Now().Format("2006-01-02")
 	if !strings.Contains(prompt, "Today's date: "+dateBefore) &&
@@ -210,8 +213,6 @@ func TestBuildSystemPromptEscapesDynamicSectionContent(t *testing.T) {
 	})
 
 	for _, value := range []string{
-		toolName,
-		toolDescription,
 		guideline,
 		contextPath,
 		contextContent,
@@ -229,6 +230,9 @@ func TestBuildSystemPromptEscapesDynamicSectionContent(t *testing.T) {
 		if escaped := html.EscapeString(value); !strings.Contains(prompt, escaped) {
 			t.Errorf("prompt is missing escaped dynamic value %q", escaped)
 		}
+	}
+	if strings.Contains(prompt, toolName) || strings.Contains(prompt, toolDescription) {
+		t.Errorf("tool metadata must not be rendered in default prompt")
 	}
 }
 
@@ -340,5 +344,128 @@ func TestBuildSystemPromptWithParts(t *testing.T) {
 	}
 	if parts[PromptPartAgent] == 0 {
 		t.Error("agent part should absorb the spec body and boilerplate")
+	}
+}
+
+func TestDiscoverContextFilesWithinBudgetUntouched(t *testing.T) {
+	cwd := t.TempDir()
+	body := strings.Repeat("rule line\n", 100)
+	if err := os.WriteFile(filepath.Join(cwd, "AGENTS.md"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	got := DiscoverContextFiles(cwd)
+	if len(got) != 1 {
+		t.Fatalf("got %d files, want 1", len(got))
+	}
+	want := strings.TrimSpace(body)
+	if got[0].Content != want {
+		t.Errorf("within-budget file was modified: got len %d, want %d", len(got[0].Content), len(want))
+	}
+	if strings.Contains(got[0].Content, "[truncated at") {
+		t.Error("within-budget file must not include truncation notice")
+	}
+}
+
+func TestDiscoverContextFilesCapsSingleOversizedFile(t *testing.T) {
+	cwd := t.TempDir()
+	line := strings.Repeat("x", 99) + "\n"
+	oversized := strings.Repeat(line, 400) // 40,000 bytes > MaxContextFileBytes
+	if err := os.WriteFile(filepath.Join(cwd, "AGENTS.md"), []byte(oversized), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	got := DiscoverContextFiles(cwd)
+	if len(got) != 1 {
+		t.Fatalf("got %d files, want 1", len(got))
+	}
+
+	content := got[0].Content
+	if !utf8.ValidString(content) {
+		t.Fatal("truncated content is not valid UTF-8")
+	}
+	const markerPrefix = "\n\n[truncated at "
+	idx := strings.Index(content, markerPrefix)
+	if idx < 0 {
+		t.Fatalf("missing truncation notice in content (len=%d)", len(content))
+	}
+	head := content[:idx]
+	notice := content[idx:]
+
+	if len(head) == 0 || len(head) > MaxContextFileBytes {
+		t.Errorf("kept prefix len = %d, want in (0, %d]", len(head), MaxContextFileBytes)
+	}
+	// Clean line boundary: the kept prefix should end at a complete line (99 'x's), not mid-line.
+	lines := strings.Split(head, "\n")
+	if last := lines[len(lines)-1]; len(last) != 99 {
+		t.Errorf("truncated mid-line: last line len = %d, want 99", len(last))
+	}
+	if !strings.Contains(notice, "use read on AGENTS.md to inspect the full file]") {
+		t.Errorf("unexpected truncation notice: %q", notice)
+	}
+}
+
+func TestDiscoverContextFilesCapsMultiByteUTF8Cleanly(t *testing.T) {
+	cwd := t.TempDir()
+	// Single line of 4-byte runes with no newlines: MaxContextFileBytes is divisible by 4,
+	// so prefix with 1 ASCII byte to guarantee the raw byte limit lands inside a 4-byte rune.
+	oversized := "a" + strings.Repeat("🔥", MaxContextFileBytes/2)
+	if err := os.WriteFile(filepath.Join(cwd, "AGENTS.md"), []byte(oversized), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	got := DiscoverContextFiles(cwd)
+	if len(got) != 1 {
+		t.Fatalf("got %d files, want 1", len(got))
+	}
+	if !utf8.ValidString(got[0].Content) {
+		t.Fatal("truncated multi-byte content is not valid UTF-8")
+	}
+	if !strings.Contains(got[0].Content, "use read on AGENTS.md to inspect the full file]") {
+		t.Errorf("missing read pointer in notice: %q", got[0].Content[max(0, len(got[0].Content)-100):])
+	}
+}
+
+func TestDiscoverContextFilesCapsTotalBudgetAcrossFiles(t *testing.T) {
+	cwd := t.TempDir()
+	write := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(cwd, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// File 1 uses full per-file cap (24 KB), file 2 uses remaining 8 KB of total 32 KB cap,
+	// file 3 gets a 0-byte stub pointing to read.
+	write("AGENTS.md", strings.Repeat("a", MaxContextFileBytes+5000))
+	write(".tau/AGENTS.md", strings.Repeat("b", MaxContextFileBytes))
+	write(".cursorrules", strings.Repeat("c", 4096))
+
+	got := DiscoverContextFiles(cwd)
+	if len(got) != 3 {
+		t.Fatalf("got %d files, want 3", len(got))
+	}
+
+	totalKept := 0
+	for i, cf := range got {
+		if !utf8.ValidString(cf.Content) {
+			t.Errorf("file %d (%s) is not valid UTF-8", i, cf.Path)
+		}
+		if !strings.Contains(cf.Content, "use read on "+cf.Path+" to inspect the full file]") {
+			t.Errorf("file %d (%s) missing read pointer: %q", i, cf.Path, cf.Content)
+		}
+		if idx := strings.Index(cf.Content, "\n\n[truncated at "); idx >= 0 {
+			totalKept += idx
+		}
+	}
+	if totalKept > MaxTotalContextBytes {
+		t.Errorf("total kept bytes = %d, exceeds MaxTotalContextBytes = %d", totalKept, MaxTotalContextBytes)
+	}
+	if !strings.HasPrefix(got[2].Content, "[truncated at 0 bytes - use read on .cursorrules") {
+		t.Errorf("third file should have 0-byte stub when total budget exhausted, got %q", got[2].Content)
 	}
 }

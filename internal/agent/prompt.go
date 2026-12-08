@@ -2,10 +2,12 @@ package agent
 
 import (
 	_ "embed"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/samcharles93/tau/internal/agent/prompttmpl"
 	agentspec "github.com/samcharles93/tau/internal/agent/spec"
@@ -18,8 +20,9 @@ var agentPromptTpl string
 
 // PromptConfig holds all inputs for building the system prompt.
 type PromptConfig struct {
-	// Tools are registered capability metadata exposed to the LLM. Tool
-	// descriptions do not outrank the prompt's behavioral instructions.
+	// Tools holds tool capability metadata for custom templates. The default
+	// agent.md.tpl omits <tools> because tool definitions are sent in the API
+	// tools payload on every request.
 	Tools []tools.Schema
 
 	// Skills are the active skill catalog discovered at session start. Full
@@ -88,8 +91,8 @@ func BuildSystemPrompt(cfg PromptConfig) string {
 
 // BuildSystemPromptWithParts is BuildSystemPrompt plus a byte-size breakdown
 // of the rendered prompt by component (context files, skill catalog,
-// guidelines, workspace tree; the remainder - agent spec body, embedded tool
-// capability metadata, template boilerplate - is attributed to "agent").
+// guidelines, workspace tree; the remainder - agent spec body and template
+// boilerplate - is attributed to "agent").
 // The parts feed /context attribution via ChatSessionConfig.PromptParts.
 func BuildSystemPromptWithParts(cfg PromptConfig) (string, map[string]int) {
 	tplSource := agentPromptTpl
@@ -163,12 +166,25 @@ func RenderAgentPrompt(def *agentspec.Definition, cwd string) string {
 	)
 }
 
+// Soft size caps for workspace context files discovered by DiscoverContextFiles.
+// Content beyond these bounds is truncated cleanly on a UTF-8 and line boundary
+// with a pointer to inspect the full file using the read tool.
+const (
+	MaxContextFileBytes  = 24 * 1024
+	MaxTotalContextBytes = 32 * 1024
+)
+
 // DiscoverContextFiles finds project-level context documents (AGENTS.md, etc.)
 // in the workspace root (cwd). The scan is deliberately clamped to the
 // workspace: walking ancestors up to the filesystem root would silently
 // inject files meant for other tools (e.g. ~/.cursorrules, /AGENTS.md) into
 // the system prompt (tau-8qq). The workspace root is the session's working
 // directory - the same root the file tools are confined to.
+//
+// Each file is capped at MaxContextFileBytes and all discovered files together
+// are capped at MaxTotalContextBytes so oversized documents do not silently
+// exhaust the prompt budget. Truncated files include a notice pointing to the
+// read tool.
 func DiscoverContextFiles(cwd string) []ContextFile {
 	if cwd == "" {
 		return nil
@@ -182,6 +198,7 @@ func DiscoverContextFiles(cwd string) []ContextFile {
 	}
 
 	var found []ContextFile
+	remaining := MaxTotalContextBytes
 	for _, relPath := range candidates {
 		fullPath := filepath.Join(cwd, relPath)
 		content, err := os.ReadFile(fullPath)
@@ -192,11 +209,52 @@ func DiscoverContextFiles(cwd string) []ContextFile {
 		if trimmed == "" {
 			continue
 		}
+
+		limit := min(MaxContextFileBytes, remaining)
+		out, kept := capContextContent(trimmed, relPath, limit)
+		remaining = max(remaining-kept, 0)
+
 		found = append(found, ContextFile{
 			Path:    relPath,
-			Content: trimmed,
+			Content: out,
 		})
 	}
 
 	return found
+}
+
+// capContextContent returns content unchanged when len(content) <= maxBytes.
+// Otherwise it truncates content to at most maxBytes on a valid UTF-8 and line
+// boundary and appends a notice pointing the agent to read relPath.
+func capContextContent(content, relPath string, maxBytes int) (string, int) {
+	if maxBytes >= len(content) {
+		return content, len(content)
+	}
+	if maxBytes <= 0 {
+		return fmt.Sprintf("[truncated at 0 bytes - use read on %s to inspect the full file]", relPath), 0
+	}
+
+	cut := 0
+	for cut < len(content) {
+		_, size := utf8.DecodeRuneInString(content[cut:])
+		if cut+size > maxBytes {
+			break
+		}
+		cut += size
+	}
+
+	// Prefer a clean line boundary when one falls in the latter half of the
+	// allowed window so we neither split a line mid-sentence nor discard most
+	// of the budget for a single very long line.
+	if nl := strings.LastIndexByte(content[:cut], '\n'); nl >= cut/2 {
+		cut = nl
+	}
+
+	head := strings.TrimRight(content[:cut], " \t\r\n")
+	kept := len(head)
+	if kept == 0 {
+		return fmt.Sprintf("[truncated at 0 bytes - use read on %s to inspect the full file]", relPath), 0
+	}
+	notice := fmt.Sprintf("\n\n[truncated at %d bytes - use read on %s to inspect the full file]", kept, relPath)
+	return head + notice, kept
 }

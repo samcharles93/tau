@@ -14,7 +14,6 @@ import (
 	aisdkruntime "github.com/samcharles93/ai-sdk/runtime"
 
 	"github.com/samcharles93/tau/internal/agent"
-	"github.com/samcharles93/tau/internal/agent/tools"
 	tauchat "github.com/samcharles93/tau/internal/chat"
 	tauconfig "github.com/samcharles93/tau/internal/config"
 	"github.com/samcharles93/tau/internal/eventbus"
@@ -451,9 +450,8 @@ func makeSessionOnReady(ctx context.Context, opts ChatOptions, sessionManager *s
 // initSkillsAndPrompt creates the skill manager on the bus, refreshes the
 // catalog once at startup (disabled skills come from config; CLI --skill-dir
 // flags are merged with config SkillPaths), and builds the full system prompt
-// (project context + skill catalog). Built-in tools are registered on a
-// throwaway registry to extract their schemas for the prompt; the real
-// registry in buildCoordinator registers them again (idempotent).
+// (project context + skill catalog). Tool definitions are sent in the API
+// tools payload on each turn rather than duplicated in the system prompt.
 func initSkillsAndPrompt(ctx context.Context, bus *eventbus.Bus, opts ChatOptions, cwd string) (*skills.Manager, skills.DiscoveryConfig, string, map[string]int) {
 	// Skills manager - centralises discovery and publishes events on the bus
 	// so subscribers (TUI, bridge) stay in sync when the catalog changes.
@@ -471,14 +469,7 @@ func initSkillsAndPrompt(ctx context.Context, bus *eventbus.Bus, opts ChatOption
 	}
 	logStartupPhase("after-skills", time.Now())
 
-	tmpReg := tools.NewRegistry()
-	var toolSchemas []tools.Schema
-	if err := tools.RegisterBuiltins(tmpReg, cwd, nil); err != nil {
-		slog.Warn("registering built-in tools for prompt", "err", err)
-	} else {
-		toolSchemas = tmpReg.Schemas()
-	}
-	systemPrompt, promptParts := buildAgentSystemPrompt(cwd, skillsMgr, toolSchemas)
+	systemPrompt, promptParts := buildAgentSystemPrompt(cwd, skillsMgr, nil)
 	logStartupPhase("after-prompt", time.Now())
 	return skillsMgr, skillDiscoveryCfg, systemPrompt, promptParts
 }

@@ -68,11 +68,13 @@ export default defineConfig({
       {
         text: "Internals",
         items: [
+          { text: "Codebase Reference", link: "/codebase-reference" },
           { text: "Event Bus", link: "/eventbus" },
           { text: "Chat Event/Command Types", link: "/chat-types" },
           { text: "Terminal UI Toolkit (taui)", link: "/taui" },
           { text: "TUI Implementation", link: "/tui" },
           { text: "AI SDK Integration", link: "/ai-sdk" },
+          { text: "External Trigger Security", link: "/security-external-triggers" },
         ],
       },
       {
