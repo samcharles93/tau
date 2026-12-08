@@ -35,7 +35,7 @@ type model struct {
 	height int
 
 	// maxViewportHeight is the most the message viewport may grow to (leaving
-	// room for the separator/input/status bar). tui2 owns the full terminal via
+	// room for the notification/input/status bar). tui2 owns the full terminal via
 	// alt-screen, so the viewport fills whatever vertical space remains after
 	// reserving fixed UI chrome.
 	maxViewportHeight int
@@ -387,7 +387,7 @@ func newModel(
 	mdCache := map[int]*glamour.TermRenderer{}
 	// Pre-populate the default width so the first finalized message can
 	// render immediately without a WindowSizeMsg having arrived yet.
-	ensureMDRenderer(mdCache, 80)
+	ensureMDRenderer(mdCache, max(80-contentPadLeft, 20))
 
 	m := &model{
 		ctx:                       ctx,
@@ -483,16 +483,16 @@ func (m *model) handleWindowSizeMsg(msg tea.Msg) (tea.Cmd, bool) {
 	m.height = sz.Height
 	m.viewport.SetWidth(sz.Width)
 	// Alt-screen layout: the viewport shares the terminal with the fixed
-	// chrome (separator, padded input box, status bar). The actual space
+	// chrome (notification area, input box, status bar). The actual space
 	// left for the viewport is recomputed every frame in View(); here we
 	// just store an upper-bound estimate for tests and sanity checks.
 	inputLines := max(strings.Count(m.input, "\n")+1, 1)
-	reserved := 1 + inputLines + 4 + 1 // separator + input box + status
+	reserved := notifyReservedLines + inputLines + 2 + 1 // notify + input box + status
 	m.maxViewportHeight = max(sz.Height-reserved, 4)
 	m.viewport.SetHeight(m.maxViewportHeight)
 	// Rebuild the glamour renderer with the new terminal width so
 	// subsequent finalized messages don't wrap at a stale column.
-	ensureMDRenderer(m.mdCache, sz.Width)
+	ensureMDRenderer(m.mdCache, max(sz.Width-contentPadLeft, 20))
 	// Resize the child transcript overlay's viewport too, if open - the
 	// diff viewer has this gap (its viewport is fixed at open-time), but
 	// it's cheap to avoid here so a resize while drilled in doesn't leave
@@ -900,13 +900,12 @@ func (m *model) computeLayout() layoutGeometry {
 	// it no longer occupies space here.
 
 	// 6. Notification banner - a fixed notifyReservedLines-tall area is
-	// always reserved directly above the separator/input, even when there's
+	// always reserved directly above the input box, even when there's
 	// nothing to show, matching how Claude Code's own status area never
 	// resizes (see renderNotifyArea).
 	notifyStr := m.renderNotifyArea()
 
-	// 7. Divider and input area.
-	sepStr := m.renderSeparator()
+	// 7. Input area (its top border "╭ title ───╮" doubles as the rule).
 	inputStr := m.renderInputArea()
 
 	// 8. Status bar.
@@ -917,7 +916,7 @@ func (m *model) computeLayout() layoutGeometry {
 
 	// 9-10. Assemble the chrome (everything below the viewport) and compute
 	// the total height reserved for it plus the plugin panel.
-	chromeStr, panelSepStr, reservedHeight := assembleChrome(activePanelStr, toolsStr, promptStr, notifyStr, sepStr, inputStr, statusStr)
+	chromeStr, panelSepStr, reservedHeight := assembleChrome(activePanelStr, toolsStr, promptStr, notifyStr, inputStr, statusStr)
 
 	// 11. Decide how much vertical space the viewport region may use.
 	availableHeight := max(m.height-reservedHeight, 4)
@@ -939,7 +938,6 @@ func (m *model) computeLayout() layoutGeometry {
 		toolRows:       toolRows,
 		promptStr:      promptStr,
 		notifyStr:      notifyStr,
-		sepStr:         sepStr,
 		inputStr:       inputStr,
 	})
 	return g
@@ -983,34 +981,11 @@ func (m *model) renderNotifyArea() string {
 	return padOrClipLines(notifyRendered, h)
 }
 
-// renderSeparator renders the horizontal divider line above the input area,
-// including the (currently zero) top/bottom margins.
-func (m *model) renderSeparator() string {
-	sepWidth := m.width
-	if sepWidth <= 0 {
-		sepWidth = 80
-	}
-	sepStr := separatorStyle.Render(strings.Repeat("─", sepWidth))
-	// Apply separator margins (both zero today; self-documenting).
-	if separatorMarginTop > 0 || separatorMarginBottom > 0 {
-		var sb strings.Builder
-		for range separatorMarginTop {
-			sb.WriteString("\n")
-		}
-		sb.WriteString(sepStr)
-		for range separatorMarginBottom {
-			sb.WriteString("\n")
-		}
-		sepStr = sb.String()
-	}
-	return sepStr
-}
-
 // assembleChrome joins the chrome parts (everything below the viewport) into a
 // single string, prepends the plugin panel separator when a panel is active,
 // and returns the joined chrome, the panel separator, and the total reserved
 // height (chrome + panel).
-func assembleChrome(activePanelStr, toolsStr, promptStr, notifyStr, sepStr, inputStr, statusStr string) (chromeStr, panelSepStr string, reservedHeight int) {
+func assembleChrome(activePanelStr, toolsStr, promptStr, notifyStr, inputStr, statusStr string) (chromeStr, panelSepStr string, reservedHeight int) {
 	// The boundary newline between the viewport and the chrome is added
 	// during final assembly in View(), so it is not counted here.
 	chromeParts := []string{}
@@ -1022,7 +997,7 @@ func assembleChrome(activePanelStr, toolsStr, promptStr, notifyStr, sepStr, inpu
 	}
 	// notifyStr is always present (padOrClipLines guarantees
 	// notifyReservedLines rows even when there's no message).
-	chromeParts = append(chromeParts, notifyStr, sepStr, inputStr, statusStr)
+	chromeParts = append(chromeParts, notifyStr, inputStr, statusStr)
 
 	chromeStr = strings.Join(chromeParts, "\n")
 	reservedHeight = visualLineCount(chromeStr)
@@ -1041,7 +1016,6 @@ type chromeRender struct {
 	toolRows       []toolBoxGeometry
 	promptStr      string
 	notifyStr      string
-	sepStr         string
 	inputStr       string
 }
 
@@ -1078,7 +1052,6 @@ func recordChromeGeometry(g *layoutGeometry, c chromeRender) {
 		row += visualLineCount(c.promptStr)
 	}
 	row += visualLineCount(c.notifyStr) // notifyStr is always present
-	row += visualLineCount(c.sepStr)    // separator is always present
 	g.inputStartY = row
 	inputHeight := visualLineCount(c.inputStr)
 	g.inputEndY = row + inputHeight - 1

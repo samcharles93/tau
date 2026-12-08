@@ -315,7 +315,7 @@ func (m *model) dispatchCursorKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 		m.inputCursor = m.wordRight()
 		return nil, true
 	case "home", "ctrl+a":
-		m.inputCursor = 0
+		m.inputCursor = m.inputPromptStripRunes()
 		return nil, true
 	case "end", "ctrl+e":
 		m.inputCursor = utf8.RuneCountInString(m.input)

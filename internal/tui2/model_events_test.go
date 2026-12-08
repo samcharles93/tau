@@ -161,8 +161,11 @@ func TestMessageRangesRecordedOnApplySnapshot(t *testing.T) {
 	if u1.id != "u1" || u1.startLine != 0 {
 		t.Fatalf("u1 range = %+v, want id=u1 startLine=0", u1)
 	}
-	if a1.id != "a1" || a1.startLine != u1.endLine {
-		t.Fatalf("a1 range = %+v, want id=a1 startLine=%d (u1.endLine)", a1, u1.endLine)
+	if a1.id != "a1" || a1.startLine != u1.endLine+spacingBetweenMessages {
+		t.Fatalf("a1 range = %+v, want id=a1 startLine=%d (u1.endLine + spacingBetweenMessages)", a1, u1.endLine+spacingBetweenMessages)
+	}
+	if spacingBetweenMessages > 0 && m.renderedLines[u1.endLine] != "" {
+		t.Fatalf("expected blank separator line at %d between u1 and a1, got %q", u1.endLine, m.renderedLines[u1.endLine])
 	}
 	if a1.endLine != len(m.renderedLines) {
 		t.Fatalf("a1.endLine = %d, want %d (len(renderedLines))", a1.endLine, len(m.renderedLines))

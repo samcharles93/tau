@@ -28,21 +28,46 @@ type messageLineRange struct {
 // into persisted content or copied response text.
 const streamCursor = "▋"
 
-// renderStreamingLines word-wraps the active response and appends
-// streamCursor where the next character will land. Reserving its width
-// prevents the cursor from causing an extra terminal wrap.
+// renderStreamingLines word-wraps the active response to the unified content
+// gutter and appends streamCursor where the next character will land.
+// Reserving both the left gutter and cursor width prevents extra terminal
+// wraps and keeps live streaming aligned with finalized markdown on commit.
 func renderStreamingLines(text string, width int) []string {
+	if width <= 0 {
+		width = 80
+	}
 	cursorWidth := lipgloss.Width(streamCursor)
-	wrapped := wrapWords(text, max(width-cursorWidth, 1))
+	wrapped := wrapWords(text, max(width-contentPadLeft-cursorWidth, 1))
+	indent := strings.Repeat(" ", contentPadLeft)
 	lines := make([]string, len(wrapped))
 	for i, line := range wrapped {
-		rendered := streamStyle.Render(line)
+		rendered := indent + streamStyle.Render(line)
 		if i == len(wrapped)-1 {
 			rendered += streamCursorStyle.Render(streamCursor)
 		}
 		lines[i] = rendered
 	}
 	return lines
+}
+
+// appendBlankGap ensures at least count blank separator lines sit at the tail
+// of m.renderedLines before the next block is appended. It is a no-op on an
+// empty viewport and avoids double-stacking blank lines when trailing gaps are
+// already present.
+func (m *model) appendBlankGap(count int) {
+	if count <= 0 || len(m.renderedLines) == 0 {
+		return
+	}
+	trailing := 0
+	for i := len(m.renderedLines) - 1; i >= 0 && m.renderedLines[i] == ""; i-- {
+		trailing++
+	}
+	if trailing >= count {
+		return
+	}
+	for range count - trailing {
+		m.renderedLines = append(m.renderedLines, "")
+	}
 }
 
 // appendMessage writes a styled message line to the viewport and scrolls to
@@ -52,10 +77,7 @@ func (m *model) appendMessage(role, content string) {
 	if role == "assistant" {
 		m.lastAssistantText = content
 	}
-	// spacingBetweenMessages blank lines between distinct messages (0 today).
-	for range spacingBetweenMessages {
-		m.renderedLines = append(m.renderedLines, "")
-	}
+	m.appendBlankGap(spacingBetweenMessages)
 	lines := strings.Split(content, "\n")
 	if role == "tool" {
 		m.renderedLines = append(m.renderedLines, lines...)

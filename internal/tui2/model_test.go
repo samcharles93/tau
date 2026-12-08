@@ -331,8 +331,8 @@ func TestUpdateWindowSizeMsg(t *testing.T) {
 	if m.height != 30 {
 		t.Fatalf("height = %d, want 30", m.height)
 	}
-	if m.maxViewportHeight != 23 {
-		t.Fatalf("maxViewportHeight = %d, want 23", m.maxViewportHeight)
+	if m.maxViewportHeight != 25 {
+		t.Fatalf("maxViewportHeight = %d, want 25", m.maxViewportHeight)
 	}
 }
 
@@ -354,13 +354,13 @@ func TestViewPinsInputAreaToBottomInAltScreen(t *testing.T) {
 		t.Fatalf("rendered view = %d lines, want 40 (fill terminal)", len(lines))
 	}
 	plain := stripANSI(view.Content)
-	for _, want := range []string{"⏎     hi", "╭ chat", "╰"} {
+	for _, want := range []string{"⏎ hi", "╭ chat", "╰"} {
 		if !strings.Contains(plain, want) {
 			t.Fatalf("rendered view missing %q:\n%s", want, plain)
 		}
 	}
 
-	hiLine := lineContaining(lines, "⏎     hi")
+	hiLine := lineContaining(lines, "⏎ hi")
 	if hiLine < 30 {
 		t.Fatalf("content line = %d, expected short content near the bottom", hiLine)
 	}
@@ -446,10 +446,10 @@ func TestViewCapsViewportAtMaxHeightForLongContent(t *testing.T) {
 	m.View()
 
 	// 100 lines overflow the available region; the viewport should expand to
-	// fill the terminal minus the (always-reserved, 2-line) notification
-	// area, separator, padded input block, and status.
-	if got := m.viewport.Height(); got != 31 {
-		t.Fatalf("viewport height = %d, want 31 (fill terminal minus chrome)", got)
+	// fill the terminal minus the (always-reserved, 1-line) notification
+	// area, compact 3-line input block, and 1-line status bar.
+	if got := m.viewport.Height(); got != 35 {
+		t.Fatalf("viewport height = %d, want 35 (fill terminal minus chrome)", got)
 	}
 }
 

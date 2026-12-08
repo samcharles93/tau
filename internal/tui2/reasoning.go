@@ -178,6 +178,7 @@ func (m *model) commitReasoningBlock(text, key string, autoCollapse bool, restor
 	if text == "" {
 		return
 	}
+	m.appendBlankGap(spacingReasoningToContent)
 	lineIdx := len(m.renderedLines)
 	b := &committedReasoningBlock{key: key, text: text, collapsed: autoCollapse}
 	if old, ok := restore[key]; ok {
@@ -230,9 +231,15 @@ func (m *model) viewportLinesForView(visibleReasoning bool) []string {
 	// no visible reasoning), the status bar's own "Thinking ●●●" already
 	// covers this state - nothing to add here.
 	if visibleReasoning {
+		if len(lines) > 0 && lines[len(lines)-1] != "" {
+			lines = append(lines, "")
+		}
 		lines = append(lines, m.liveReasoningLines()...)
 	}
 	if m.streaming != "" {
+		if len(lines) > 0 && lines[len(lines)-1] != "" {
+			lines = append(lines, "")
+		}
 		lines = append(lines, renderStreamingLines(m.streaming, m.width)...)
 	}
 	return lines

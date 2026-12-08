@@ -9,6 +9,7 @@ import (
 	"charm.land/lipgloss/v2"
 
 	tauchat "github.com/samcharles93/tau/internal/chat"
+	"github.com/samcharles93/tau/internal/theme"
 )
 
 // clearInput resets the input buffer and cursor together - every reset site
@@ -102,7 +103,7 @@ func (m *model) deleteAtCursor() {
 }
 
 func (m *model) moveCursorLeft() {
-	if m.inputCursor > 0 {
+	if minPos := m.inputPromptStripRunes(); m.inputCursor > minPos {
 		m.inputCursor--
 	}
 }
@@ -128,14 +129,15 @@ func (m *model) killToLineEnd() {
 
 func (m *model) wordLeft() int {
 	rs := []rune(m.input)
+	minPos := m.inputPromptStripRunes()
 	i := m.inputCursor
-	for i > 0 && rs[i-1] == ' ' {
+	for i > minPos && rs[i-1] == ' ' {
 		i--
 	}
-	for i > 0 && rs[i-1] != ' ' && rs[i-1] != '\n' {
+	for i > minPos && rs[i-1] != ' ' && rs[i-1] != '\n' {
 		i--
 	}
-	return i
+	return max(i, minPos)
 }
 
 func (m *model) wordRight() int {
@@ -160,7 +162,7 @@ func (m *model) deleteWordBeforeCursor() {
 
 // atFirstLineStart/atLastLineEnd gate Up/Down between history recall and
 // intra-buffer cursor movement (see the "up"/"down" cases in handleKey).
-func (m *model) atFirstLineStart() bool { return m.inputCursor == 0 }
+func (m *model) atFirstLineStart() bool { return m.inputCursor <= m.inputPromptStripRunes() }
 
 func (m *model) atLastLineEnd() bool {
 	return m.inputCursor >= utf8.RuneCountInString(m.input)
@@ -203,7 +205,8 @@ func linePos(lines [][]rune, targetLine, col int) int {
 }
 
 // moveCursorVert moves the cursor up (-1) or down (+1) one logical line,
-// preserving column where possible.
+// preserving visual display column where possible (accounting for any
+// promoted shell prefix stripped from line 0 so Up never lands behind "!"/"!!").
 func (m *model) moveCursorVert(dir int) {
 	lines := m.splitInputLines()
 	curLine, curCol := m.cursorLineCol(lines)
@@ -211,8 +214,69 @@ func (m *model) moveCursorVert(dir int) {
 	if target < 0 || target >= len(lines) {
 		return
 	}
-	col := min(curCol, len(lines[target]))
+	strip := m.inputPromptStripRunes()
+	displayCol := curCol
+	if curLine == 0 && strip > 0 {
+		displayCol = max(curCol-strip, 0)
+	}
+	var col int
+	if target == 0 && strip > 0 {
+		minCol := min(strip, len(lines[0]))
+		col = max(min(strip+displayCol, len(lines[0])), minCol)
+	} else {
+		col = min(displayCol, len(lines[target]))
+	}
 	m.inputCursor = linePos(lines, target, col)
+}
+
+// inputPromptSpec returns the rendered prompt prefix and how many leading
+// runes of line 0 of m.input are represented by that prefix ("!" -> 1,
+// "!!" -> 2) so the prefix isn't duplicated in the input buffer display.
+// It is the single source of truth for renderInputArea, renderInputLineRows,
+// inputPositionAt, and cursor-navigation bounds.
+func (m *model) inputPromptSpec() (prefix string, stripRunes int) {
+	if m.steering {
+		return inputSteerPromptStyle.Render("(steer) > "), 0
+	}
+	if strings.HasPrefix(m.input, "!!") {
+		return inputShellLocalPromptStyle.Render("!! "), 2
+	}
+	if strings.HasPrefix(m.input, "!") {
+		return inputShellPromptStyle.Render("! "), 1
+	}
+	return inputPromptStyle.Render("> "), 0
+}
+
+func (m *model) inputPromptStripRunes() int {
+	_, stripRunes := m.inputPromptSpec()
+	return stripRunes
+}
+
+// inputBoxInnerWidth returns the usable column width inside the input box's
+// left/right borders and 1-space inner horizontal padding.
+func inputBoxInnerWidth(boxWidth int) int {
+	if boxWidth <= 0 {
+		boxWidth = 80
+	}
+	return max(boxWidth-4, 1)
+}
+
+// shiftLineSpans shifts absolute rune placeholder spans by -stripRunes for
+// line 0 display when leading trigger runes ("!"/"!!") are promoted into the
+// prompt prefix.
+func shiftLineSpans(spans []placeholderSpan, stripRunes int) []placeholderSpan {
+	if stripRunes <= 0 || len(spans) == 0 {
+		return spans
+	}
+	out := make([]placeholderSpan, 0, len(spans))
+	for _, sp := range spans {
+		s := max(sp.start-stripRunes, 0)
+		e := max(sp.end-stripRunes, 0)
+		if e > s {
+			out = append(out, placeholderSpan{start: s, end: e})
+		}
+	}
+	return out
 }
 
 // renderInputArea draws the (possibly multi-line) input buffer with a
@@ -225,35 +289,30 @@ func (m *model) renderInputArea() string {
 	curLine, curCol := m.cursorLineCol(lines)
 	selLoAbs, selHiAbs, hasSel := m.inputSel.bounds()
 
-	boxWidth := m.width
-	if boxWidth <= 0 {
-		boxWidth = 80
-	}
-	innerWidth := max(boxWidth-2, 1)
+	innerWidth := inputBoxInnerWidth(m.width)
+	prefix, stripRunes := m.inputPromptSpec()
+	prefixWidth := visibleWidth(stripANSI(prefix))
 	body := make([]string, 0, len(lines))
 	cursorBodyIdx := 0
 	spans := m.imagePlaceholderSpans()
+	cursorSt := m.cursorStyle()
 	for i, ln := range lines {
-		rows, cursorRow := renderInputLineRows(m, lines, i, ln, curLine, curCol, selLoAbs, selHiAbs, hasSel, innerWidth, spans)
+		rows, cursorRow := renderInputLineRows(prefix, prefixWidth, stripRunes, lines, i, ln, curLine, curCol, selLoAbs, selHiAbs, hasSel, innerWidth, spans, cursorSt)
 		if cursorRow >= 0 {
 			cursorBodyIdx = len(body) + cursorRow
 		}
 		body = append(body, rows...)
 	}
 	if desc := m.inputModePlaceholder(); desc != "" {
-		prefixWidth := visibleWidth(stripANSI(inputPromptStyle.Render("> ")))
-		if m.steering {
-			prefixWidth = visibleWidth(stripANSI(inputSteerPromptStyle.Render("(steer) > ")))
-		}
 		body = append(body, strings.Repeat(" ", prefixWidth)+inputPlaceholderStyle.Render(desc))
 	}
 
-	title := m.inputModeTitle()
-	body, hint := m.clipInputBody(body, cursorBodyIdx)
+	title, borderStyle, titleStyle := m.inputModeChrome()
+	body, _, hint := m.clipInputBodyWindow(body, cursorBodyIdx)
 	// Attachment rows always render below the (possibly clipped) input body,
 	// so a long buffer scrolling the input can never hide them.
 	body = append(body, m.renderAttachmentLines()...)
-	return renderInputBox(m.width, title, body, hint)
+	return renderInputBox(m.width, title, borderStyle, titleStyle, body, hint)
 }
 
 // lineSelectionBounds converts absolute selection bounds into this line's
@@ -267,16 +326,30 @@ func lineSelectionBounds(lineStartAbs, lineLen, selLoAbs, selHiAbs int, hasSel b
 	return lo, hi, lo < hi
 }
 
+// stripPromptPrefixLine strips stripRunes from line 0's display runes,
+// shifting the local cursor, selection bounds, and placeholder spans by the
+// same count so promoted prompt prefixes ("!"/"!!") aren't duplicated in the
+// buffer view.
+func stripPromptPrefixLine(ln []rune, stripRunes int, isCurLine bool, curCol int, lineHasSel bool, selLo, selHi int, spans []placeholderSpan) (displayLn []rune, displayCurCol int, newHasSel bool, newSelLo, newSelHi int, displaySpans []placeholderSpan) {
+	strip := min(stripRunes, len(ln))
+	displayLn = ln[strip:]
+	displayCurCol = curCol
+	if isCurLine {
+		displayCurCol = max(curCol-strip, 0)
+	}
+	if lineHasSel {
+		selLo = max(selLo-strip, 0)
+		selHi = max(selHi-strip, 0)
+		lineHasSel = selLo < selHi
+	}
+	return displayLn, displayCurCol, lineHasSel, selLo, selHi, shiftLineSpans(spans, strip)
+}
+
 // renderInputLineRows renders logical line i (runes ln) of the input into
 // wrapped body rows. It returns the rows plus the index of the row carrying
 // the cursor (-1 when the cursor is on another line), so renderInputArea can
-// keep clipInputBody's cursor window correct.
-func renderInputLineRows(m *model, lines [][]rune, i int, ln []rune, curLine, curCol, selLoAbs, selHiAbs int, hasSel bool, innerWidth int, spans []placeholderSpan) (rows []string, cursorRow int) {
-	prefix := inputPromptStyle.Render("> ")
-	if m.steering {
-		prefix = inputSteerPromptStyle.Render("(steer) > ")
-	}
-	prefixWidth := visibleWidth(stripANSI(prefix))
+// keep clipInputBodyWindow's cursor window correct.
+func renderInputLineRows(prefix string, prefixWidth, stripRunes int, lines [][]rune, i int, ln []rune, curLine, curCol, selLoAbs, selHiAbs int, hasSel bool, innerWidth int, spans []placeholderSpan, cursorSt lipgloss.Style) (rows []string, cursorRow int) {
 	contentWidth := max(innerWidth-prefixWidth, 1)
 	continuationPrefix := strings.Repeat(" ", prefixWidth)
 
@@ -285,11 +358,20 @@ func renderInputLineRows(m *model, lines [][]rune, i int, ln []rune, curLine, cu
 	// them the same way it already treats curCol.
 	selLo, selHi, lineHasSel := lineSelectionBounds(linePos(lines, i, 0), len(ln), selLoAbs, selHiAbs, hasSel)
 
-	chunks := wrapInputLine(ln, contentWidth)
-	if i == curLine && curCol == len(ln) && len(chunks) > 0 {
+	displayLn := ln
+	displayCurCol := curCol
+	displaySpans := spans
+	if i == 0 && stripRunes > 0 {
+		displayLn, displayCurCol, lineHasSel, selLo, selHi, displaySpans = stripPromptPrefixLine(
+			ln, stripRunes, curLine == 0, curCol, lineHasSel, selLo, selHi, spans,
+		)
+	}
+
+	chunks := wrapInputLine(displayLn, contentWidth)
+	if i == curLine && displayCurCol == len(displayLn) && len(chunks) > 0 {
 		last := chunks[len(chunks)-1]
-		if visibleWidth(string(ln[last.start:last.end])) >= contentWidth {
-			chunks = append(chunks, inputLineChunk{start: len(ln), end: len(ln)})
+		if visibleWidth(string(displayLn[last.start:last.end])) >= contentWidth {
+			chunks = append(chunks, inputLineChunk{start: len(displayLn), end: len(displayLn)})
 		}
 	}
 	cursorRow = -1
@@ -299,65 +381,74 @@ func renderInputLineRows(m *model, lines [][]rune, i int, ln []rune, curLine, cu
 			rowPrefix = continuationPrefix
 		}
 
-		hasCursor := i == curLine && curCol >= chunk.start && curCol < chunk.end
-		if i == curLine && curCol == len(ln) && j == len(chunks)-1 {
-			hasCursor = true
-		}
+		hasCursor := i == curLine && ((displayCurCol >= chunk.start && displayCurCol < chunk.end) || (displayCurCol == len(displayLn) && j == len(chunks)-1))
 		if hasCursor {
 			cursorRow = len(rows)
 		}
-		rows = append(rows, renderInputChunkRow(ln, chunk, rowPrefix, spans, m.cursorStyle(), hasCursor, curCol, lineHasSel, selLo, selHi))
+		rows = append(rows, renderInputChunkRow(displayLn, chunk, rowPrefix, displaySpans, cursorSt, hasCursor, displayCurCol, lineHasSel, selLo, selHi))
 	}
 	return rows, cursorRow
 }
 
 // inputPositionAt maps a (row, col) coordinate within the rendered input
-// box's text area - row 0 is the box's first body row (i.e. right below
-// its top border and hint row, see the bodyRowOffset constant below); col 0
-// is the first column after the left border and the "> "/"(steer) > "
-// prefix (or the matching blank indent on a continuation row) - to a rune
-// index into m.input. This is the inverse of renderInputArea's own layout
-// math (same wrapInputLine/linePos calls), so a click positions the cursor
-// at exactly the character under the mouse.
-//
-// It does not replicate renderInputArea's one edge case where an extra
-// trailing empty chunk is inserted when the *current* cursor sits exactly
-// at a wrap boundary (that tweak depends on where the cursor already is,
-// not on the click being mapped) - a click landing on that extra row in
-// that narrow case can be off by one row. Acceptable: it only affects a
-// click's target position, never what gets copied once selected, and it's
-// a rare edge case (cursor exactly at a wrap boundary on a wrapped line).
+// box's text area - row 0 is the box's top border; col 0 is the box's left
+// border - to a rune index into m.input. This is the inverse of
+// renderInputArea's own layout math (same prefix/strip/wrap/clip calls), so a
+// click positions the cursor at exactly the character under the mouse.
 func (m *model) inputPositionAt(row, col int) int {
-	const bodyRowOffset = 2 // top border + hint row precede body rows
-
 	lines := m.splitInputLines()
+	curLine, curCol := m.cursorLineCol(lines)
+
+	innerWidth := inputBoxInnerWidth(m.width)
+	prefix, stripRunes := m.inputPromptSpec()
+	prefixWidth := visibleWidth(stripANSI(prefix))
+	contentWidth := max(innerWidth-prefixWidth, 1)
+	textCol := max(col-2-prefixWidth, 0) // -1 left border, -1 inner padding space
+
+	type rowRange struct {
+		lineIdx int
+		start   int
+		end     int
+	}
+	var allRows []rowRange
+	cursorBodyIdx := 0
+	for i, ln := range lines {
+		strip := 0
+		if i == 0 && stripRunes > 0 {
+			strip = min(stripRunes, len(ln))
+		}
+		displayLn := ln[strip:]
+		displayCurCol := curCol
+		if i == 0 {
+			displayCurCol = max(curCol-strip, 0)
+		}
+		chunks := wrapInputLine(displayLn, contentWidth)
+		for j, ch := range chunks {
+			if i == curLine && ((displayCurCol >= ch.start && displayCurCol < ch.end) || (displayCurCol == len(displayLn) && j == len(chunks)-1)) {
+				cursorBodyIdx = len(allRows)
+			}
+			allRows = append(allRows, rowRange{
+				lineIdx: i,
+				start:   strip + ch.start,
+				end:     strip + ch.end,
+			})
+		}
+	}
+
+	start, hasHint := m.inputWindowBounds(len(allRows), cursorBodyIdx)
+	bodyRowOffset := 1 // top border
+	if hasHint {
+		bodyRowOffset = 2 // top border + scroll hint row
+	}
 	bodyRow := row - bodyRowOffset
 	if bodyRow < 0 {
-		return 0
+		return stripRunes
 	}
-
-	prefix := inputPromptStyle.Render("> ")
-	if m.steering {
-		prefix = inputSteerPromptStyle.Render("(steer) > ")
-	}
-	prefixWidth := visibleWidth(stripANSI(prefix))
-	boxWidth := m.width
-	if boxWidth <= 0 {
-		boxWidth = 80
-	}
-	innerWidth := max(boxWidth-2, 1)
-	contentWidth := max(innerWidth-prefixWidth, 1)
-	textCol := max(col-1-prefixWidth, 0) // -1 for the left border column
-
-	renderedRow := 0
-	for i, ln := range lines {
-		for _, chunk := range wrapInputLine(ln, contentWidth) {
-			if renderedRow == bodyRow {
-				rel := min(textCol, chunk.end-chunk.start)
-				return linePos(lines, i, chunk.start+rel)
-			}
-			renderedRow++
-		}
+	targetRow := start + bodyRow
+	if targetRow >= 0 && targetRow < len(allRows) {
+		r := allRows[targetRow]
+		rel := min(textCol, r.end-r.start)
+		return linePos(lines, r.lineIdx, r.start+rel)
 	}
 	// Past all rendered lines (e.g. the placeholder row, or below the
 	// content) - snap to the very end of the buffer.
@@ -485,6 +576,25 @@ func (m *model) inputModeTitle() string {
 	}
 }
 
+func (m *model) inputModeChrome() (title string, borderStyle, titleStyle lipgloss.Style) {
+	title = m.inputModeTitle()
+	switch title {
+	case "steer":
+		return title, inputBoxStyle, inputSteerPromptStyle
+	case "shell":
+		return title, lipgloss.NewStyle().Foreground(themeHex(theme.BashFG)), inputShellPromptStyle
+	case "shell local":
+		return title, lipgloss.NewStyle().Foreground(themeHex(theme.BashExcludedFG)), inputShellLocalPromptStyle
+	case "command":
+		return title, inputBoxStyle, inputCommandTitleStyle
+	case "chat":
+		return title, inputBoxStyle, boxTitleStyle
+	default:
+		// Active agent modes (e.g. Planning, Research).
+		return title, inputBoxStyle, inputPromptStyle
+	}
+}
+
 func (m *model) cycleInputMode() {
 	if m.inResponse() || m.activePrompt != nil || m.bashRunning {
 		return
@@ -518,36 +628,43 @@ func (m *model) currentInputModeIndex(modes []inputMode) int {
 // (see clipInputBody) rather than tracking a scrollOffset field.
 const inputBoxHeightFrac = 0.6
 
-// inputBoxChromeLines is the input box's fixed border overhead that a
-// height cap must leave room for: top border, hint row, blank padding row,
-// bottom border - see renderInputBox. The body itself is whatever's left.
-const inputBoxChromeLines = 4
+// inputBoxChromeLines is the input box's border + optional scroll-hint
+// overhead: top border, scroll hint row when clipped, bottom border.
+const inputBoxChromeLines = 3
 
-// clipInputBody windows body (already word-wrapped input rows) down to
-// whatever fits within inputBoxHeightFrac of the terminal, keeping
-// cursorIdx (body's index of the row the cursor is on) inside the visible
-// window - so a long pasted block or many wrapped lines scrolls instead of
-// growing the input box past most of the screen (and shoving the viewport
-// off the top). Returns body unchanged with an empty hint when it already
-// fits, or m.height is unset (0, e.g. before the first WindowSizeMsg).
-func (m *model) clipInputBody(body []string, cursorIdx int) (clipped []string, hint string) {
+// inputWindowBounds computes the first visible body row and whether a scroll
+// hint row is shown when totalRows exceeds the input box's height budget.
+func (m *model) inputWindowBounds(totalRows, cursorIdx int) (start int, clipped bool) {
 	if m.height <= 0 {
-		return body, ""
+		return 0, false
 	}
 	maxBoxHeight := max(int(float64(m.height)*inputBoxHeightFrac), inputBoxChromeLines+1)
 	maxBodyLines := maxBoxHeight - inputBoxChromeLines
-	if maxBodyLines >= len(body) {
-		return body, ""
+	if maxBodyLines >= totalRows {
+		return 0, false
 	}
 	maxBodyLines = max(maxBodyLines, 1)
 
 	// Bias the window toward showing up to the cursor (classic "scroll
 	// minimally to keep the cursor in view" behavior) rather than centering
 	// it, since the cursor is usually at the end while actively typing.
-	start := cursorIdx - maxBodyLines + 1
+	start = cursorIdx - maxBodyLines + 1
 	start = max(start, 0)
-	start = min(start, len(body)-maxBodyLines)
-	end := start + maxBodyLines
+	start = min(start, totalRows-maxBodyLines)
+	return start, true
+}
+
+// clipInputBodyWindow windows body down to fit within inputBoxHeightFrac of
+// the terminal, keeping cursorIdx visible and returning the window start index
+// plus an optional scroll hint.
+func (m *model) clipInputBodyWindow(body []string, cursorIdx int) (clipped []string, start int, hint string) {
+	start, isClipped := m.inputWindowBounds(len(body), cursorIdx)
+	if !isClipped {
+		return body, 0, ""
+	}
+	maxBoxHeight := max(int(float64(m.height)*inputBoxHeightFrac), inputBoxChromeLines+1)
+	maxBodyLines := max(maxBoxHeight-inputBoxChromeLines, 1)
+	end := min(start+maxBodyLines, len(body))
 
 	switch {
 	case start > 0 && end < len(body):
@@ -557,10 +674,10 @@ func (m *model) clipInputBody(body []string, cursorIdx int) (clipped []string, h
 	case end < len(body):
 		hint = inputPlaceholderStyle.Render("⋮ more below")
 	}
-	return body[start:end], hint
+	return body[start:end], start, hint
 }
 
-func renderInputBox(width int, title string, lines []string, hint string) string {
+func renderInputBox(width int, title string, borderStyle, titleStyle lipgloss.Style, lines []string, hint string) string {
 	if width <= 0 {
 		width = 80
 	}
@@ -569,15 +686,16 @@ func renderInputBox(width int, title string, lines []string, hint string) string
 	}
 
 	innerWidth := max(width-2, 1)
-	top, bottom := titledBoxBorders(width, title)
+	top, bottom := titledBoxBordersStyled(width, title, borderStyle, titleStyle)
 
-	out := make([]string, 0, len(lines)+2)
+	out := make([]string, 0, len(lines)+3)
 	out = append(out, top)
-	out = append(out, renderInputBoxLine(innerWidth, hint))
-	for _, line := range lines {
-		out = append(out, renderInputBoxLine(innerWidth, line))
+	if hint != "" {
+		out = append(out, renderInputBoxLine(innerWidth, borderStyle, hint))
 	}
-	out = append(out, renderInputBoxLine(innerWidth, ""))
+	for _, line := range lines {
+		out = append(out, renderInputBoxLine(innerWidth, borderStyle, line))
+	}
 	out = append(out, bottom)
 	return strings.Join(out, "\n")
 }
@@ -587,20 +705,23 @@ func renderInputBox(width int, title string, lines []string, hint string) string
 // renderInputBox and renderBoxAround (help.go) so every bordered box in the
 // TUI draws its border the same way.
 func titledBoxBorders(width int, title string) (top, bottom string) {
+	return titledBoxBordersStyled(width, title, inputBoxStyle, boxTitleStyle)
+}
+
+func titledBoxBordersStyled(width int, title string, borderStyle, titleStyle lipgloss.Style) (top, bottom string) {
 	label := " " + title + " "
 	topRuleWidth := max(width-2-lipgloss.Width(label), 0)
-	top = inputBoxStyle.Render("╭" + label + strings.Repeat("─", topRuleWidth) + "╮")
-	bottom = inputBoxStyle.Render("╰" + strings.Repeat("─", width-2) + "╯")
+	top = borderStyle.Render("╭") + titleStyle.Render(label) + borderStyle.Render(strings.Repeat("─", topRuleWidth)+"╮")
+	bottom = borderStyle.Render("╰" + strings.Repeat("─", width-2) + "╯")
 	return top, bottom
 }
 
 // renderInputBoxLine pads/truncates a (possibly styled) line to innerWidth
-// and wraps it in the box's side borders, flush against the left edge - the
-// input box's own prompt/cursor anchors there, so no left pad is added. For
-// content with no such anchor, see padVisible (help.go), which pads/truncates
-// the same way without the border wrapping.
-func renderInputBoxLine(innerWidth int, line string) string {
-	return inputBoxStyle.Render("│") + padVisible(line, innerWidth) + inputBoxStyle.Render("│")
+// (with 1-space left/right inner padding so content aligns with the 2-col
+// transcript gutter) and wraps it in the box's side borders.
+func renderInputBoxLine(innerWidth int, borderStyle lipgloss.Style, line string) string {
+	contentWidth := max(innerWidth-2, 1)
+	return borderStyle.Render("│") + " " + padVisible(line, contentWidth) + " " + borderStyle.Render("│")
 }
 
 // cursorStyle is the composer's cursor style: a filled block while the

@@ -400,8 +400,8 @@ func TestMousePressInInputPositionsCursorAndArmsSelection(t *testing.T) {
 	m.View()
 
 	geom := m.computeLayout()
-	textStartCol := 1 + promptPrefixWidth()
-	m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: textStartCol + 5, Y: geom.inputStartY + 2})
+	textStartCol := 2 + promptPrefixWidth()
+	m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: textStartCol + 5, Y: geom.inputStartY + 1})
 
 	if m.inputCursor != 5 {
 		t.Fatalf("inputCursor = %d, want 5", m.inputCursor)
@@ -418,8 +418,8 @@ func TestMouseDragInInputSelectsSubstringForRightClickCopy(t *testing.T) {
 	m.View()
 
 	geom := m.computeLayout()
-	row := geom.inputStartY + 2
-	textStartCol := 1 + promptPrefixWidth()
+	row := geom.inputStartY + 1
+	textStartCol := 2 + promptPrefixWidth()
 
 	m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: textStartCol, Y: row})
 	m.Update(tea.MouseMotionMsg{Button: tea.MouseLeft, X: textStartCol + 5, Y: row})

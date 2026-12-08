@@ -74,32 +74,26 @@ func TestInterposeBlankLines(t *testing.T) {
 
 func TestLayoutConstants(t *testing.T) {
 	// Prove the constants carry the values they were designed for.
-	if contentPadLeft != 6 {
-		t.Errorf("contentPadLeft = %d, want 6", contentPadLeft)
+	if contentPadLeft != 2 {
+		t.Errorf("contentPadLeft = %d, want 2", contentPadLeft)
 	}
 	if contentPadRight != 0 {
 		t.Errorf("contentPadRight = %d, want 0", contentPadRight)
 	}
-	if spacingReasoningToContent != 0 {
-		t.Errorf("spacingReasoningToContent = %d, want 0", spacingReasoningToContent)
+	if spacingReasoningToContent != 1 {
+		t.Errorf("spacingReasoningToContent = %d, want 1", spacingReasoningToContent)
 	}
-	if spacingToolToContent != 0 {
-		t.Errorf("spacingToolToContent = %d, want 0", spacingToolToContent)
+	if spacingToolToContent != 1 {
+		t.Errorf("spacingToolToContent = %d, want 1", spacingToolToContent)
 	}
-	if spacingBetweenMessages != 0 {
-		t.Errorf("spacingBetweenMessages = %d, want 0", spacingBetweenMessages)
+	if spacingBetweenMessages != 1 {
+		t.Errorf("spacingBetweenMessages = %d, want 1", spacingBetweenMessages)
 	}
 	if toolBoxPadTopBottom != 0 {
 		t.Errorf("toolBoxPadTopBottom = %d, want 0", toolBoxPadTopBottom)
 	}
 	if toolBoxPadLeftRight != 1 {
 		t.Errorf("toolBoxPadLeftRight = %d, want 1", toolBoxPadLeftRight)
-	}
-	if separatorMarginTop != 0 {
-		t.Errorf("separatorMarginTop = %d, want 0", separatorMarginTop)
-	}
-	if separatorMarginBottom != 0 {
-		t.Errorf("separatorMarginBottom = %d, want 0", separatorMarginBottom)
 	}
 	if spacingBetweenToolRows != 0 {
 		t.Errorf("spacingBetweenToolRows = %d, want 0", spacingBetweenToolRows)
@@ -286,5 +280,73 @@ func TestComponentOrderPreserved(t *testing.T) {
 	}
 	if reasoningIdx >= answerIdx {
 		t.Errorf("reasoning (idx %d) should appear before answer (idx %d)", reasoningIdx, answerIdx)
+	}
+}
+
+func TestUnifiedCol2TranscriptAlignment(t *testing.T) {
+	m := newTestModel(&fakeRuntime{}, nil)
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 30})
+
+	assertCol2 := func(label, rendered, needle string) {
+		t.Helper()
+		plain := stripANSI(rendered)
+		idx := strings.Index(plain, needle)
+		if idx < 0 {
+			t.Fatalf("%s: missing %q in %q", label, needle, plain)
+		}
+		if col := visibleWidth(plain[:idx]); col != contentPadLeft {
+			t.Errorf("%s: %q starts at column %d, want %d in %q", label, needle, col, contentPadLeft, plain)
+		}
+	}
+
+	// User first line and continuation line.
+	assertCol2("user line 0", renderLine("user", "alpha"), "alpha")
+	assertCol2("user continuation", renderContinuationLine("user", "beta"), "beta")
+
+	// System message line.
+	assertCol2("system message", renderLine("system", "gamma"), "gamma")
+
+	// Live streaming line.
+	streamLines := renderStreamingLines("delta", 80)
+	if len(streamLines) == 0 {
+		t.Fatal("renderStreamingLines returned empty slice")
+	}
+	assertCol2("live streaming", streamLines[0], "delta")
+
+	// Finalized markdown (multi-paragraph: non-empty lines at col 2, blank paragraph line is "").
+	md := m.renderMarkdown("epsilon\n\nzeta", 80)
+	mdLines := strings.Split(md, "\n")
+	if len(mdLines) < 3 {
+		t.Fatalf("expected multi-paragraph markdown to produce at least 3 lines, got %q", mdLines)
+	}
+	assertCol2("markdown para 1", mdLines[0], "epsilon")
+	if mdLines[1] != "" {
+		t.Errorf("markdown blank paragraph line = %q, want empty string", mdLines[1])
+	}
+	assertCol2("markdown para 2", mdLines[2], "zeta")
+
+	// Expanded tool box body (left rail "│" + 1-space pad -> col 2).
+	toolBox := m.renderToolBox(toolState{id: "t1", name: "shell", status: "done", result: "omega"}, true, 1, 80)
+	toolLines := strings.Split(toolBox, "\n")
+	if len(toolLines) < 2 {
+		t.Fatalf("expanded tool box has too few lines: %q", toolLines)
+	}
+	assertCol2("expanded tool body", toolLines[1], "omega")
+}
+
+func TestAppendBlankGapAvoidsLeadingAndDoubleBlankLines(t *testing.T) {
+	m := newTestModel(&fakeRuntime{}, nil)
+
+	// No leading blank line on an empty viewport.
+	m.appendBlankGap(1)
+	if len(m.renderedLines) != 0 {
+		t.Fatalf("appendBlankGap on empty viewport produced %v, want empty", m.renderedLines)
+	}
+
+	m.renderedLines = append(m.renderedLines, "first")
+	m.appendBlankGap(1)
+	m.appendBlankGap(1) // second call must not double-stack
+	if len(m.renderedLines) != 2 || m.renderedLines[1] != "" {
+		t.Fatalf("renderedLines = %q, want [first, \"\"]", m.renderedLines)
 	}
 }

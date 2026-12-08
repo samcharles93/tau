@@ -198,6 +198,16 @@ func (m *model) handleToolCompleted(e tauchat.ChatToolExecutionCompletedEvent) {
 	// showing "Running <tool>", not flicker to Thinking and back.
 	switch {
 	case bashOnly:
+		if len(m.tools) > 0 {
+			m.flushToolGroup()
+			if n := len(m.committedGroups); n > 0 {
+				g := m.committedGroups[n-1]
+				if len(g.tools) == 1 && g.tools[0].id == e.CallID {
+					g.expanded = true
+					m.spliceCommittedGroup(g)
+				}
+			}
+		}
 		m.agentState = agentReady
 	case !m.anyToolRunning():
 		m.agentState = agentProcessing
@@ -566,6 +576,7 @@ func (m *model) handleSkillsEvent(evt tauchat.ChatEvent) (tea.Cmd, bool) {
 		return nil, true
 	}
 	m.skillsListPending = false
+	m.appendBlankGap(spacingBetweenMessages)
 	rendered := m.renderMarkdown(skillsChangedText(e.Skills), m.width)
 	m.renderedLines = append(m.renderedLines, strings.Split(rendered, "\n")...)
 	m.viewport.SetContentLines(m.renderedLines)
@@ -719,10 +730,6 @@ func (m *model) applySnapshot(e tauchat.ChatSessionSnapshotEvent) {
 		}
 	}
 	b.flushPendingTools()
-	// spacingToolToContent blank lines after final tool group.
-	for range spacingToolToContent {
-		m.renderedLines = append(m.renderedLines, "")
-	}
 	m.viewport.SetContentLines(m.renderedLines)
 
 	// Store copy-safe canonical message history for /copy session / /copy N.
@@ -809,10 +816,7 @@ func (b *snapshotBuilder) addBashHistoryTool(cmd, output string, idx int) {
 // as the message start, the rest as continuations) plus its message range.
 func (b *snapshotBuilder) addUserMessage(msg tauchat.ChatMessage) {
 	m := b.m
-	// spacingToolToContent blank lines after tool group.
-	for range spacingToolToContent {
-		m.renderedLines = append(m.renderedLines, "")
-	}
+	m.appendBlankGap(spacingBetweenMessages)
 	start := len(m.renderedLines)
 	for i, l := range strings.Split(msg.Content, "\n") {
 		if i == 0 {
@@ -835,21 +839,16 @@ func (b *snapshotBuilder) addAssistantMessage(msg tauchat.ChatMessage, idx int) 
 	// applySnapshot is the sole source of truth for renderedLines.
 	if msg.ReasoningContent != "" && m.showReasoning {
 		b.flushPendingTools()
-		b.appendSpacing(spacingToolToContent)
 		key := committedReasoningKey(msg.ID, idx)
 		m.commitReasoningBlock(msg.ReasoningContent, key, m.autoCollapseReasoning(msg.Content != "", len(msg.ToolCalls) > 0), b.oldReasoning)
-		// spacingReasoningToContent blank lines before next component.
-		b.appendSpacing(spacingReasoningToContent)
 	}
 	if msg.Content != "" {
 		b.flushPendingTools()
-		b.appendSpacing(spacingToolToContent)
+		m.appendBlankGap(spacingBetweenMessages)
 		start := len(m.renderedLines)
 		m.lastAssistantText = msg.Content
 		rendered := m.renderMarkdown(msg.Content, m.width)
 		m.renderedLines = append(m.renderedLines, strings.Split(rendered, "\n")...)
-		// spacingBetweenMessages blank lines after assistant markdown.
-		b.appendSpacing(spacingBetweenMessages)
 		b.recordMessageRange(msg, start)
 	}
 	for _, tc := range msg.ToolCalls {
@@ -868,13 +867,6 @@ func (b *snapshotBuilder) addToolMessage(msg tauchat.ChatMessage) {
 		result: msg.Content,
 		status: "done",
 	})
-}
-
-// appendSpacing appends n blank lines to the rendered output.
-func (b *snapshotBuilder) appendSpacing(n int) {
-	for range n {
-		b.m.renderedLines = append(b.m.renderedLines, "")
-	}
 }
 
 // recordMessageRange records msg's on-screen line range when it has an ID.
@@ -989,10 +981,6 @@ func (m *model) finalizeResponse(id string) string {
 	if len(m.tools) > 0 {
 		m.failUnfinishedTools("inference ended before tool execution completed")
 		m.flushToolGroup()
-		// spacingToolToContent blank lines after tool group.
-		for range spacingToolToContent {
-			m.renderedLines = append(m.renderedLines, "")
-		}
 	}
 	// Commit reasoning to scrollback before the final answer, styled the
 	// same as the live reasoning view. Previously reasoning only ever
@@ -1011,10 +999,6 @@ func (m *model) finalizeResponse(id string) string {
 		}
 		key := committedReasoningKey(id, m.reasoningKeySeq)
 		m.commitReasoningBlock(m.reasoning, key, m.autoCollapseReasoning(m.streaming != "", false), nil)
-		// spacingReasoningToContent blank lines before next component.
-		for range spacingReasoningToContent {
-			m.renderedLines = append(m.renderedLines, "")
-		}
 	}
 	content := m.streaming
 	if content != "" {
@@ -1023,13 +1007,10 @@ func (m *model) finalizeResponse(id string) string {
 		// Render through glamour (markdown → ANSI) and append to viewport.
 		// Glamour output is already fully styled, so each line goes
 		// directly into renderedLines without passing through renderLine().
+		m.appendBlankGap(spacingBetweenMessages)
 		start := len(m.renderedLines)
 		rendered := m.renderMarkdown(content, m.width)
 		m.renderedLines = append(m.renderedLines, strings.Split(rendered, "\n")...)
-		// spacingBetweenMessages blank lines after assistant markdown.
-		for range spacingBetweenMessages {
-			m.renderedLines = append(m.renderedLines, "")
-		}
 		if id != "" {
 			m.messageRanges = append(m.messageRanges, messageLineRange{id: id, content: content, startLine: start, endLine: len(m.renderedLines)})
 		}
@@ -1088,24 +1069,42 @@ func ensureMDRenderer(cache map[int]*glamour.TermRenderer, width int) {
 }
 
 // renderMarkdown converts raw markdown to ANSI-styled terminal output using
-// a glamour renderer memoized for width. Falls back to plain text when no
-// renderer exists for width, and before the real terminal width is known
-// (width == 0, prior to the first WindowSizeMsg) - rendering at a guessed
-// width would wrap content for a size that isn't the actual terminal's.
+// a glamour renderer memoized for the unified content width. Every non-empty
+// line is indented to contentPadLeft so finalized assistant prose aligns with
+// user messages, streaming text, and expanded tool bodies; blank paragraph
+// separator lines remain "". Falls back to plain text when no renderer exists
+// or before the real terminal width is known (width <= 0).
 func (m *model) renderMarkdown(content string, width int) string {
 	if width <= 0 {
-		return content
+		return indentNonEmptyLines(content, contentPadLeft)
 	}
-	ensureMDRenderer(m.mdCache, width)
-	r, ok := m.mdCache[mdCacheWidth(width)]
+	mdWidth := max(width-contentPadLeft, 20)
+	ensureMDRenderer(m.mdCache, mdWidth)
+	r, ok := m.mdCache[mdCacheWidth(mdWidth)]
 	if !ok || r == nil {
-		return content
+		return indentNonEmptyLines(content, contentPadLeft)
 	}
 	out, err := r.Render(content)
 	if err != nil {
-		return content
+		return indentNonEmptyLines(content, contentPadLeft)
 	}
-	return out
+	return indentNonEmptyLines(strings.Trim(out, "\n"), contentPadLeft)
+}
+
+func indentNonEmptyLines(s string, pad int) string {
+	if pad <= 0 || s == "" {
+		return s
+	}
+	indent := strings.Repeat(" ", pad)
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		if strings.TrimSpace(stripANSI(line)) == "" {
+			lines[i] = ""
+			continue
+		}
+		lines[i] = indent + line
+	}
+	return strings.Join(lines, "\n")
 }
 
 // flushStreamingText commits any accumulated streaming text to scrollback
@@ -1123,19 +1122,12 @@ func (m *model) flushStreamingText(toolsFollow bool) {
 		m.reasoningKeySeq++
 		key := committedReasoningKey("", m.reasoningKeySeq)
 		m.commitReasoningBlock(m.reasoning, key, m.autoCollapseReasoning(m.streaming != "", toolsFollow), nil)
-		// spacingReasoningToContent blank lines before next component.
-		for range spacingReasoningToContent {
-			m.renderedLines = append(m.renderedLines, "")
-		}
 		changed = true
 	}
 	if m.streaming != "" {
+		m.appendBlankGap(spacingBetweenMessages)
 		rendered := m.renderMarkdown(m.streaming, m.width)
 		m.renderedLines = append(m.renderedLines, strings.Split(rendered, "\n")...)
-		// spacingBetweenMessages blank lines after streaming text.
-		for range spacingBetweenMessages {
-			m.renderedLines = append(m.renderedLines, "")
-		}
 		changed = true
 	}
 	if changed {
@@ -1298,9 +1290,9 @@ func notifyDurationFromChat(level tauchat.ChatNotificationLevel) time.Duration {
 }
 
 // notifyReservedLines is how many rows the notification banner always
-// occupies (see padOrClipLines) - enough for most messages to show in
-// full without wrapping past it.
-const notifyReservedLines = 2
+// occupies (see padOrClipLines) - enough for normal single-line banners
+// without adding dead vertical space above the input box.
+const notifyReservedLines = 1
 
 // padOrClipLines pads or clips s to exactly n lines, so a fixed-height
 // chrome region's reserved space never changes based on whether there's
@@ -1313,12 +1305,18 @@ const notifyReservedLines = 2
 // measuring height and a single space is visually indistinguishable from
 // truly empty in a terminal.
 func padOrClipLines(s string, n int) string {
-	lines := strings.Split(s, "\n")
+	var lines []string
+	if s != "" {
+		lines = strings.Split(s, "\n")
+	}
 	if len(lines) > n {
 		lines = lines[:n]
 	}
 	for len(lines) < n {
 		lines = append(lines, " ")
+	}
+	if len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines[len(lines)-1] = " "
 	}
 	return strings.Join(lines, "\n")
 }

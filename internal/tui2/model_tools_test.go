@@ -9,6 +9,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
+	"github.com/samcharles93/tau/internal/agent/tools"
 	tauchat "github.com/samcharles93/tau/internal/chat"
 )
 
@@ -676,7 +677,7 @@ func TestExpandedToolBoxPopulatesMarkdownCacheAtInnerWidth(t *testing.T) {
 	tool := toolState{id: "t1", name: "read", status: "done", result: "# Heading\n\nSome body text."}
 	m.renderToolBox(tool, true, 0, m.width)
 
-	const innerWidth = 72 // width(80) - 8, per renderToolBox's own math
+	const innerWidth = 76 // expandedToolContentWidth(80) = width(80) - 4
 	if r, ok := m.mdCache[innerWidth]; !ok || r == nil {
 		t.Fatalf("expected renderToolBox to ensure a glamour renderer in mdCache at innerWidth=%d, got ok=%v", innerWidth, ok)
 	}
@@ -1235,7 +1236,9 @@ func TestToolArgLabel(t *testing.T) {
 		// Unknown/plugin tools and malformed args fall back to the bare name
 		// rather than guessing at a field that may not exist.
 		{"my_plugin_tool", `{"foo":"bar"}`, "my_plugin_tool"},
-		{"shell", "not json", "shell"},
+		{"grep", "not json", "grep"},
+		{"shell", "git status", "shell: git status"},
+		{"shell", `{"command":`, "shell"},
 		{"shell", "", "shell"},
 		{"agent", `{"agent":"tau","prompt":"do the thing"}`, "agent"},
 	}
@@ -1282,5 +1285,189 @@ func TestRenderTool_ShowsArgLabelWhenDone(t *testing.T) {
 	}
 	if !strings.Contains(out, "no output") {
 		t.Fatalf("completed shell call must still show its result, got: %q", out)
+	}
+}
+
+func TestFormatToolDuration(t *testing.T) {
+	tests := []struct {
+		d    time.Duration
+		want string
+	}{
+		{-5 * time.Millisecond, "<1ms"},
+		{0, "<1ms"},
+		{500 * time.Microsecond, "<1ms"},
+		{1 * time.Millisecond, "1ms"},
+		{240 * time.Millisecond, "240ms"},
+		{999 * time.Millisecond, "999ms"},
+		{1 * time.Second, "1.0s"},
+		{2350 * time.Millisecond, "2.3s"},
+		{10 * time.Second, "10s"},
+		{67 * time.Second, "1:07"},
+	}
+	for _, tt := range tests {
+		if got := formatToolDuration(tt.d); got != tt.want {
+			t.Errorf("formatToolDuration(%v) = %q, want %q", tt.d, got, tt.want)
+		}
+	}
+}
+
+func TestExpandedToolBoxSingleLayerAndSubSecondDuration(t *testing.T) {
+	m := newTestModel(&fakeRuntime{}, nil)
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+
+	tool := toolState{
+		id:      "t-fast",
+		name:    "shell",
+		args:    `{"command":"echo hi"}`,
+		status:  "done",
+		result:  "hi",
+		elapsed: 240 * time.Millisecond,
+	}
+
+	rendered := m.renderToolBox(tool, true, 1, 80)
+	plain := stripANSI(rendered)
+	for _, nested := range []string{"╭", "╮", "╰", "╯"} {
+		if strings.Contains(plain, nested) {
+			t.Fatalf("expanded tool box must be single-layer with no nested %q border:\n%s", nested, plain)
+		}
+	}
+	if !strings.Contains(plain, "(240ms)") {
+		t.Fatalf("expanded tool box title should show sub-second duration '(240ms)':\n%s", plain)
+	}
+	// No blank spacer line between title (row 0) and body (row 1).
+	lines := strings.Split(plain, "\n")
+	if len(lines) != 2 || !strings.Contains(lines[1], "hi") {
+		t.Fatalf("expected compact 2-line expanded tool box (title + body), got %d lines:\n%s", len(lines), plain)
+	}
+	// renderTool should also show sub-second duration.
+	if row := stripANSI(renderTool(tool, 0)); !strings.Contains(row, "(240ms)") {
+		t.Fatalf("renderTool = %q, want sub-second duration '(240ms)'", row)
+	}
+	// Codemode duration falls back to CodemodeDetails.DurationMs when elapsed == 0.
+	cmTool := toolState{
+		id:      "t-cm",
+		name:    "codemode",
+		status:  "done",
+		details: tools.CodemodeDetails{DurationMs: 240},
+	}
+	if title := stripANSI(toolBoxTitle(cmTool)); !strings.Contains(title, "(240ms)") {
+		t.Fatalf("codemode toolBoxTitle = %q, want fallback '(240ms)'", title)
+	}
+}
+
+func TestLooksLikeMarkdownRejectsCodemodeMarkers(t *testing.T) {
+	falseCases := []string{
+		"==> text 1/2 <==\nhello\nScript completed in 12ms",
+		"a > b",
+		"- single-flag",
+		"unpaired ** marker",
+		"plain output\nline two",
+	}
+	for _, s := range falseCases {
+		if looksLikeMarkdown(s) {
+			t.Errorf("looksLikeMarkdown(%q) = true, want false", s)
+		}
+	}
+	trueCases := []string{
+		"# Heading",
+		"## Subheading",
+		"### Level 3",
+		"```go\nfmt.Println()\n```",
+		"- one\n- two",
+		"* one\n* two",
+		"has **bold** text",
+	}
+	for _, s := range trueCases {
+		if !looksLikeMarkdown(s) {
+			t.Errorf("looksLikeMarkdown(%q) = false, want true", s)
+		}
+	}
+}
+
+func TestRenderCodemodeExpandedStructuredAndCacheKey(t *testing.T) {
+	m := newTestModel(&fakeRuntime{}, nil)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+
+	tool := toolState{
+		id:     "cm-1",
+		name:   "codemode",
+		status: "done",
+		result: "==> text 1/2 <==\nhello world\nScript completed in 42ms",
+		details: tools.CodemodeDetails{
+			Script:     "const x = await tools.read({ path: 'a.go' });\nreturn x;",
+			DurationMs: 42,
+			Calls: []tools.CodemodeCall{
+				{Name: "read", Status: "ok", DurationMs: 12},
+			},
+		},
+	}
+
+	rendered := m.renderToolBox(tool, true, 1, 100)
+	plain := stripANSI(rendered)
+	for _, want := range []string{"script:", "calls:", "✓ read (12ms)", "==> text 1/2 <==", "hello world", "Script completed in 42ms"} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("structured codemode box missing %q:\n%s", want, plain)
+		}
+	}
+	// Check dim styling on labels and codemode output markers, and syntax
+	// highlighting ANSI on JS script lines.
+	if !strings.Contains(rendered, "\x1b[2m") {
+		t.Fatalf("expected faint/dim styling in structured codemode box, got: %q", rendered)
+	}
+	// Changing CodemodeDetails must invalidate the expanded tool cache even
+	// when t.result is unchanged.
+	tool.details = tools.CodemodeDetails{
+		Script:     "return 99;",
+		DurationMs: 5,
+		Calls:      []tools.CodemodeCall{{Name: "grep", Status: "ok", DurationMs: 5}},
+	}
+	updated := stripANSI(m.renderToolBox(tool, true, 1, 100))
+	if !strings.Contains(updated, "grep (5ms)") || strings.Contains(updated, "read (12ms)") {
+		t.Fatalf("codemode cache did not invalidate on details change:\n%s", updated)
+	}
+}
+
+func TestBashOnlyCommandFlushesExpandedToScrollback(t *testing.T) {
+	rt := &fakeRuntime{}
+	m := newTestModel(rt, nil)
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+
+	drainCmd(m.handleBashCommand("!echo hello-tui2"))
+	callID := m.bashCallID
+	if callID == "" {
+		t.Fatal("expected bashCallID to be set")
+	}
+
+	m.handleChatEvent(tauchat.ChatToolExecutionStartedEvent{
+		CallID:           callID,
+		ToolName:         "shell",
+		ArgumentsSummary: "echo hello-tui2",
+	})
+	m.handleChatEvent(tauchat.ChatToolExecutionCompletedEvent{
+		CallID:        callID,
+		ToolName:      "shell",
+		ResultSummary: "hello-tui2",
+	})
+
+	if len(m.tools) != 0 {
+		t.Fatalf("expected live m.tools flushed after '!' bash command, got %d", len(m.tools))
+	}
+	if m.agentState != agentReady {
+		t.Fatalf("agentState = %v, want agentReady", m.agentState)
+	}
+	if len(m.committedGroups) != 1 || !m.committedGroups[0].expanded {
+		t.Fatalf("expected 1 expanded committed group for '!' bash command, got %+v", m.committedGroups)
+	}
+	plain := stripANSI(strings.Join(m.renderedLines, "\n"))
+	if !strings.Contains(plain, "shell: echo hello-tui2") {
+		t.Fatalf("scrollback missing 'shell: echo hello-tui2':\n%s", plain)
+	}
+	if !strings.Contains(plain, "hello-tui2") {
+		t.Fatalf("scrollback missing bash output 'hello-tui2':\n%s", plain)
+	}
+	userIdx := strings.Index(plain, "⏎ !echo hello-tui2")
+	toolIdx := strings.Index(plain, "shell: echo hello-tui2")
+	if userIdx < 0 || toolIdx < 0 || userIdx >= toolIdx {
+		t.Fatalf("expected user command before expanded bash output in scrollback:\n%s", plain)
 	}
 }

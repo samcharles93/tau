@@ -170,9 +170,11 @@ var (
 	// foreground at all so it inherits the user's terminal default.
 	PrimaryColor = termkit.Color{0xAB, 0xB2, 0xBF}
 
-	// SecondaryColor (Slate Blue-Grey #283347) tints secondary UI chrome -
-	// muted borders and dividers. For muted/secondary *text* prefer
-	// terminal-native dim (faint) styling instead, since dimming the user's
-	// actual foreground adapts to their theme rather than overriding it.
-	SecondaryColor = termkit.Color{0x28, 0x33, 0x47}
+	// SecondaryColor (Mid-Slate Blue-Grey #4E5A70) tints secondary UI chrome -
+	// borders and dividers. High enough contrast against dark terminal themes
+	// to read clearly without competing with content, and dark enough for
+	// PrimaryColor/white badges layered on top. For muted/secondary *text*
+	// prefer terminal-native dim (faint) styling instead, since dimming the
+	// user's actual foreground adapts to their theme rather than overriding it.
+	SecondaryColor = termkit.Color{0x4E, 0x5A, 0x70}
 )

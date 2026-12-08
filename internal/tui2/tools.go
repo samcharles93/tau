@@ -56,6 +56,7 @@ const expandedToolCacheLimit = 32
 // and elapsed time remain current.
 type expandedToolCacheEntry struct {
 	source     string
+	detailsKey string
 	childBlock string
 	width      int
 	focused    bool
@@ -486,6 +487,7 @@ func (m *model) commitToolGroup(tools []toolState, restore map[string]*committed
 	if len(tools) == 0 {
 		return
 	}
+	m.appendBlankGap(spacingToolToContent)
 	lineIdx := len(m.renderedLines)
 
 	g := &committedToolGroup{tools: append([]toolState(nil), tools...)}
@@ -790,8 +792,8 @@ func renderTool(t toolState, frame int) string {
 			}
 			line += " - " + summary
 		}
-		if t.elapsed > 0 {
-			line += toolMetaStyle.Render("  (" + formatElapsed(t.elapsed) + ")")
+		if elapsed := toolSettledDuration(t); elapsed > 0 || !t.startedAt.IsZero() {
+			line += toolMetaStyle.Render("  (" + formatToolDuration(elapsed) + ")")
 		}
 	}
 	return style.Render(line)
@@ -975,25 +977,37 @@ func (m *model) renderToolBox(t toolState, expanded bool, _, width int) string {
 	return renderCompactToolBox(t, childBlock, boxStyle, title)
 }
 
-// toolBoxTitle builds the box's title line: glyph + name + elapsed. For
-// pending/running, the status word ("pending" vs "running") is real
-// information the shared spinner glyph alone doesn't distinguish. For
-// done/error, the glyph and box color (green/red) already say everything -
+// toolSettledDuration returns the settled execution duration for t, falling
+// back to CodemodeDetails.DurationMs when t.elapsed was not recorded.
+func toolSettledDuration(t toolState) time.Duration {
+	if t.elapsed > 0 {
+		return t.elapsed
+	}
+	if d, ok := codemodeDetailsOf(t.details); ok && d.DurationMs > 0 {
+		return time.Duration(d.DurationMs) * time.Millisecond
+	}
+	return 0
+}
+
+// toolBoxTitle builds the box's title line: status-colored glyph + name + dim
+// elapsed. For pending/running, the status word ("pending" vs "running") is
+// real information the shared spinner glyph alone doesn't distinguish. For
+// done/error, the glyph and status color (green/red) already say everything -
 // repeating "done" or "error" as text is redundant log-speak, not state.
 func toolBoxTitle(t toolState) string {
 	label := toolArgLabel(t.name, t.args)
 
-	glyph := toolGlyph(t.status, t.spinnerIdx)
-	var elapsed time.Duration
-	if t.status == "pending" || t.status == "running" {
-		elapsed = time.Since(t.startedAt)
-	} else {
-		elapsed = t.elapsed
-	}
-
+	glyph := toolStyleForStatus(t.name, t.status).Render(toolGlyph(t.status, t.spinnerIdx))
 	elapsedStr := ""
-	if !t.startedAt.IsZero() || elapsed > 0 {
-		elapsedStr = " (" + formatElapsed(elapsed) + ")"
+	if t.status == "pending" || t.status == "running" {
+		if !t.startedAt.IsZero() {
+			elapsedStr = toolMetaStyle.Render(" (" + formatElapsed(time.Since(t.startedAt)) + ")")
+		}
+	} else {
+		elapsed := toolSettledDuration(t)
+		if !t.startedAt.IsZero() || elapsed > 0 {
+			elapsedStr = toolMetaStyle.Render(" (" + formatToolDuration(elapsed) + ")")
+		}
 	}
 
 	statusWord := ""
@@ -1001,6 +1015,12 @@ func toolBoxTitle(t toolState) string {
 		statusWord = " " + t.status
 	}
 	return glyph + " " + label + statusWord + elapsedStr
+}
+
+// expandedToolContentWidth returns the inner content column width available
+// inside an expanded tool box (left rail "│" + horizontal padding + margin).
+func expandedToolContentWidth(width int) int {
+	return max(width-4, 10)
 }
 
 // childStateBlock renders the live child agent state block (agent tools
@@ -1015,9 +1035,10 @@ func (m *model) childStateBlock(t toolState, width int) string {
 	return ""
 }
 
-// renderExpandedToolBox renders the full result content in an inner box.
-// When the output looks like markdown (code blocks, lists, tables), it is
-// rendered through glamour for syntax highlight.
+// renderExpandedToolBox renders the full result content directly inside the
+// single-layer left-rail box (no nested inner border). When the output looks
+// like markdown (headings, code fences, lists, bold), it is rendered through
+// glamour for syntax highlight; codemode calls use a structured layout.
 func (m *model) renderExpandedToolBox(t toolState, width int, focused bool, childBlock string, boxStyle lipgloss.Style, title string) string {
 	if cached, ok := m.cachedExpandedTool(t, width, focused, childBlock); ok {
 		return renderExpandedToolHeader(boxStyle, title, cached.body)
@@ -1027,74 +1048,52 @@ func (m *model) renderExpandedToolBox(t toolState, width int, focused bool, chil
 	if childBlock != "" {
 		bodyLines = append(bodyLines, childBlock)
 	}
-	bodyLines = append(bodyLines, "")
-	innerWidth := max(
-		// inner box narrower than outer
-		width-8, 10,
-	)
-	innerStyle := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(themeHex(theme.SecondaryColor)).
-		Width(innerWidth).
-		Padding(toolBoxPadTopBottom, toolBoxPadLeftRight)
-	innerContent := m.toolResultInnerContent(codemodeResultText(t), innerWidth)
-	// Render inner box and append each line to body.
-	innerRendered := innerStyle.Render(strings.TrimRight(innerContent, "\n"))
-	for line := range strings.SplitSeq(innerRendered, "\n") {
-		bodyLines = append(bodyLines, line)
+	contentWidth := expandedToolContentWidth(width)
+	var content string
+	if t.name == "codemode" {
+		if details, ok := codemodeDetailsOf(t.details); ok {
+			content = m.renderCodemodeExpanded(t, details, contentWidth)
+		}
+	}
+	if content == "" {
+		content = m.toolResultInnerContent(t.result, contentWidth)
+	}
+	content = strings.TrimRight(content, "\n")
+	if content != "" {
+		bodyLines = append(bodyLines, strings.Split(content, "\n")...)
 	}
 	return m.cacheAndRenderExpandedTool(t, width, focused, childBlock, boxStyle, title, bodyLines)
 }
 
-// toolResultInnerContent renders t.result as the inner box's raw content:
+// toolResultInnerContent renders t.result as the expanded box's body:
 // "No output" when empty, glamour-rendered when the result looks like
-// markdown (wrapped as a fenced block and rendered through the
-// width-memoized glamour cache for syntax highlight), plain lines otherwise
-// (also the fallback when glamour fails).
-func (m *model) toolResultInnerContent(result string, innerWidth int) string {
-	var innerContent strings.Builder
+// markdown, or plain lines otherwise (also the fallback when glamour fails).
+func (m *model) toolResultInnerContent(result string, contentWidth int) string {
 	if len(result) == 0 {
-		innerContent.WriteString("No output\n")
+		return "No output"
 	}
-
 	if looksLikeMarkdown(result) {
-		if md, ok := m.renderGlamourResult(result, innerWidth); ok {
-			return innerContent.String() + md
+		if md, ok := m.renderGlamourResult(result, contentWidth); ok {
+			return md
 		}
 		// Fall through to plain-text rendering if glamour failed.
 	}
-
-	for line := range strings.SplitSeq(result, "\n") {
-		innerContent.WriteString(line)
-		innerContent.WriteByte('\n')
-	}
-	return innerContent.String()
+	return result
 }
 
-// renderGlamourResult renders result as a fenced markdown block through the
-// width-memoized glamour cache, returning the rendered content (each line
-// newline-terminated, matching the plain-text path's shape).
+// renderGlamourResult renders markdown result directly through the
+// width-memoized glamour cache, trimming outer blank newlines.
 func (m *model) renderGlamourResult(result string, innerWidth int) (string, bool) {
-	var mdBuilder strings.Builder
-	mdBuilder.Grow(len(result) + len("```result.md\n\n```"))
-	mdBuilder.WriteString("```result.md\n")
-	mdBuilder.WriteString(result)
-	mdBuilder.WriteString("\n```")
 	ensureMDRenderer(m.mdCache, innerWidth)
 	r, ok := m.mdCache[mdCacheWidth(innerWidth)]
 	if !ok || r == nil {
 		return "", false
 	}
-	out, err := r.Render(mdBuilder.String())
+	out, err := r.Render(result)
 	if err != nil {
 		return "", false
 	}
-	var b strings.Builder
-	for line := range strings.SplitSeq(out, "\n") {
-		b.WriteString(line)
-		b.WriteByte('\n')
-	}
-	return b.String(), true
+	return strings.Trim(out, "\n"), true
 }
 
 // renderCompactToolBox renders the collapsed one/two-line tool box: the title
@@ -1154,12 +1153,26 @@ func compactToolDetail(t toolState) string {
 	return ""
 }
 
+func toolDetailsCacheKey(t toolState) string {
+	if t.name == "codemode" {
+		if d, ok := codemodeDetailsOf(t.details); ok {
+			return codemodeDetailsCacheKey(d)
+		}
+	}
+	return ""
+}
+
 func (m *model) cachedExpandedTool(t toolState, width int, focused bool, childBlock string) (expandedToolCacheEntry, bool) {
 	if t.id == "" {
 		return expandedToolCacheEntry{}, false
 	}
 	cached, ok := m.expandedToolCache[t.id]
-	if !ok || cached.source != t.result || cached.childBlock != childBlock || cached.width != width || cached.focused != focused {
+	if !ok ||
+		cached.source != t.result ||
+		cached.detailsKey != toolDetailsCacheKey(t) ||
+		cached.childBlock != childBlock ||
+		cached.width != width ||
+		cached.focused != focused {
 		return expandedToolCacheEntry{}, false
 	}
 	return cached, true
@@ -1179,6 +1192,7 @@ func (m *model) cacheAndRenderExpandedTool(
 	if t.id != "" {
 		m.storeExpandedToolCache(t.id, expandedToolCacheEntry{
 			source:     t.result,
+			detailsKey: toolDetailsCacheKey(t),
 			childBlock: childBlock,
 			width:      width,
 			focused:    focused,
@@ -1211,19 +1225,30 @@ func (m *model) storeExpandedToolCache(id string, entry expandedToolCacheEntry) 
 	m.expandedToolCache[id] = entry
 }
 
-// looksLikeMarkdown reports whether content contains markdown syntax markers
-// that glamour would meaningfully render. A lightweight heuristic - false
-// positives are harmless (empty glamour render), false negatives leave
-// plain text which is already the default.
+// looksLikeMarkdown reports whether content contains structural markdown
+// markers that glamour should render: line-leading headings (# / ## / ### ),
+// fenced code blocks (```), at least two bullet list lines (- / * ), or paired
+// bold markers (**...**). Deliberately avoids matching inline "> " so command
+// and codemode markers like "==> text 1/2 <==" are not misclassified.
 func looksLikeMarkdown(content string) bool {
-	patterns := []string{
-		"# ", "## ", "**", "```", // headings, bold, code fences
-		"- ", "1. ", "> ", // lists, blockquotes
-		"---", "***", // horizontal rules
+	if strings.Count(content, "**") >= 2 {
+		return true
 	}
-	for _, p := range patterns {
-		if strings.Contains(content, p) {
+	listLines := 0
+	for line := range strings.SplitSeq(content, "\n") {
+		trimmed := strings.TrimLeft(line, " \t")
+		switch {
+		case strings.HasPrefix(trimmed, "# "),
+			strings.HasPrefix(trimmed, "## "),
+			strings.HasPrefix(trimmed, "### "),
+			strings.HasPrefix(trimmed, "```"):
 			return true
+		case strings.HasPrefix(trimmed, "- "),
+			strings.HasPrefix(trimmed, "* "):
+			listLines++
+			if listLines >= 2 {
+				return true
+			}
 		}
 	}
 	return false
@@ -1312,14 +1337,23 @@ func toolArgLabel(name, args string) string {
 	if !ok {
 		return name
 	}
+	var value string
 	var parsed map[string]any
 	if err := json.Unmarshal([]byte(args), &parsed); err != nil {
-		return name
-	}
-	value, _ := parsed[field].(string)
-	if value == "" && field == "path" {
-		// read accepts "file" as a compatibility alias for "path".
-		value, _ = parsed["file"].(string)
+		if name != "shell" {
+			return name
+		}
+		cmd := strings.TrimSpace(args)
+		if cmd == "" || strings.HasPrefix(cmd, "{") {
+			return name
+		}
+		value = cmd
+	} else {
+		value, _ = parsed[field].(string)
+		if value == "" && field == "path" {
+			// read accepts "file" as a compatibility alias for "path".
+			value, _ = parsed["file"].(string)
+		}
 	}
 	if value == "" {
 		return name

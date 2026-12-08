@@ -106,15 +106,15 @@ var (
 	skillSuccessStyle = lipgloss.NewStyle().Foreground(themeHex(theme.SkillSuccess.FG))
 	skillFailedStyle  = lipgloss.NewStyle().Foreground(themeHex(theme.SkillFailed.FG))
 
-	// Styled input prompt and divider styles.
-	inputPromptStyle      = lipgloss.NewStyle().Foreground(themeHex(theme.AccentColor)).Bold(true)
-	inputSteerPromptStyle = lipgloss.NewStyle().Foreground(themeHex(theme.ToneWarn)).Bold(true)
-	inputPlaceholderStyle = lipgloss.NewStyle().Faint(true).Italic(true)
-	inputBoxStyle         = lipgloss.NewStyle().Foreground(themeHex(theme.SecondaryColor))
-	separatorStyle        = lipgloss.NewStyle().
-				Foreground(themeHex(theme.SecondaryColor)).
-				MarginTop(separatorMarginTop).
-				MarginBottom(separatorMarginBottom)
+	// Styled input prompt and box styles.
+	inputPromptStyle           = lipgloss.NewStyle().Foreground(themeHex(theme.AccentColor)).Bold(true)
+	inputSteerPromptStyle      = lipgloss.NewStyle().Foreground(themeHex(theme.ToneWarn)).Bold(true)
+	inputShellPromptStyle      = lipgloss.NewStyle().Foreground(themeHex(theme.BashFG)).Bold(true)
+	inputShellLocalPromptStyle = lipgloss.NewStyle().Foreground(themeHex(theme.BashExcludedFG)).Bold(true)
+	inputCommandTitleStyle     = lipgloss.NewStyle().Foreground(themeHex(theme.CommandFG)).Bold(true)
+	boxTitleStyle              = lipgloss.NewStyle().Foreground(themeHex(theme.ToneBody)).Bold(true)
+	inputPlaceholderStyle      = lipgloss.NewStyle().Faint(true).Italic(true)
+	inputBoxStyle              = lipgloss.NewStyle().Foreground(themeHex(theme.SecondaryColor))
 
 	// Phase 1: tool box styles - bordered boxes for each lifecycle state,
 	// foreground/border only (no Background fill): a tool box can span many

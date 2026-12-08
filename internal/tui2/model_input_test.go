@@ -147,8 +147,9 @@ func TestRenderStreamingLinesCursorPlacement(t *testing.T) {
 	t.Run("trailing newline", func(t *testing.T) {
 		lines := renderStreamingLines("finished a line\n", 40)
 		last := stripANSI(lines[len(lines)-1])
-		if last != streamCursor {
-			t.Fatalf("expected the cursor alone on its own row after a trailing newline, got %q", last)
+		want := strings.Repeat(" ", contentPadLeft) + streamCursor
+		if last != want {
+			t.Fatalf("expected the cursor on its own col-%d indented row after a trailing newline, got %q", contentPadLeft, last)
 		}
 	})
 }
@@ -744,14 +745,14 @@ func TestRenderInputAreaMultiLine(t *testing.T) {
 	area := m.renderInputArea()
 	plain := stripANSI(area)
 	lines := strings.Split(plain, "\n")
-	if len(lines) != 6 {
-		t.Fatalf("expected 6 lines including padded input box, got %d", len(lines))
+	if len(lines) != 4 {
+		t.Fatalf("expected 4 lines for compact 2-line input box, got %d:\n%s", len(lines), plain)
 	}
-	if !strings.Contains(lines[2], "line one") {
-		t.Fatalf("line 2 = %q, want 'line one'", lines[2])
+	if !strings.Contains(lines[1], "line one") {
+		t.Fatalf("line 1 = %q, want 'line one'", lines[1])
 	}
-	if !strings.Contains(lines[3], "line two") {
-		t.Fatalf("line 3 = %q, want 'line two'", lines[3])
+	if !strings.Contains(lines[2], "line two") {
+		t.Fatalf("line 2 = %q, want 'line two'", lines[2])
 	}
 }
 
@@ -764,8 +765,8 @@ func TestRenderInputAreaWrapsLongLineInsideBox(t *testing.T) {
 	area := m.renderInputArea()
 	plain := stripANSI(area)
 	lines := strings.Split(plain, "\n")
-	if len(lines) <= 5 {
-		t.Fatalf("expected wrapped input area to grow vertically, got %d lines:\n%s", len(lines), plain)
+	if len(lines) <= 3 {
+		t.Fatalf("expected wrapped input area to grow vertically past single-line box (3 lines), got %d lines:\n%s", len(lines), plain)
 	}
 	for _, line := range lines {
 		if visibleWidth(line) > m.width {
@@ -784,7 +785,7 @@ func TestRenderInputAreaWrapsCursorOntoContinuationLine(t *testing.T) {
 	m.inputCursor = 15
 
 	plain := stripANSI(m.renderInputArea())
-	if !strings.Contains(plain, "  op") {
+	if !strings.Contains(plain, "  mnop") {
 		t.Fatalf("expected wrapped continuation line with cursor cell, got:\n%s", plain)
 	}
 	for line := range strings.SplitSeq(plain, "\n") {
@@ -878,8 +879,8 @@ func TestInputPositionAtMapsClickToRunePosition(t *testing.T) {
 	m.width = 80
 	m.input = "hello world"
 
-	textStartCol := 1 + promptPrefixWidth() // 1 for the left border
-	const bodyRow = 2                       // top border + hint row precede body rows
+	textStartCol := 2 + promptPrefixWidth() // left border + 1-space inner padding
+	const bodyRow = 1                       // top border precedes body rows when unclipped
 
 	if got := m.inputPositionAt(bodyRow, textStartCol); got != 0 {
 		t.Fatalf("click at text start = %d, want 0", got)
@@ -1033,5 +1034,141 @@ func TestSubmitInputDollarPrefixDuringResponseRunsImmediately(t *testing.T) {
 	}
 	if sent.SkillName != "python" {
 		t.Fatalf("SkillName = %q, want python", sent.SkillName)
+	}
+}
+
+func TestShellModePromptAndNavigation(t *testing.T) {
+	m := newTestModel(&fakeRuntime{}, nil)
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+
+	// Typing "!" enters shell mode: title "shell", prompt "! ", no duplicate "!".
+	m.dispatchKey(tea.KeyPressMsg{Code: '!', Text: "!"})
+	plain := stripANSI(m.renderInputArea())
+	if !strings.Contains(plain, "╭ shell ─") {
+		t.Fatalf("after '!': expected 'shell' box title, got:\n%s", plain)
+	}
+	if !strings.Contains(plain, "│ ! ") || strings.Contains(plain, "> !") || strings.Contains(plain, "! !") {
+		t.Fatalf("after '!': expected single '! ' prompt without duplicate bang, got:\n%s", plain)
+	}
+
+	// Typing a second "!" upgrades to shell local: title "shell local", prompt "!! ".
+	m.dispatchKey(tea.KeyPressMsg{Code: '!', Text: "!"})
+	plain = stripANSI(m.renderInputArea())
+	if !strings.Contains(plain, "╭ shell local ─") {
+		t.Fatalf("after '!!': expected 'shell local' box title, got:\n%s", plain)
+	}
+	if !strings.Contains(plain, "│ !! ") || strings.Contains(plain, "!! !") {
+		t.Fatalf("after '!!': expected single '!! ' prompt without duplicate bang, got:\n%s", plain)
+	}
+
+	// Typing command text renders right after "!! " without duplicating bangs.
+	for _, r := range "echo hi" {
+		m.dispatchKey(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	plain = stripANSI(m.renderInputArea())
+	if !strings.Contains(plain, "│ !! echo hi") {
+		t.Fatalf("expected '│ !! echo hi' in rendered box, got:\n%s", plain)
+	}
+
+	// Home / Ctrl+A clamps to stripRunes (2), never moving behind "!! ".
+	m.dispatchKey(tea.KeyPressMsg{Code: tea.KeyHome})
+	if m.inputCursor != 2 {
+		t.Fatalf("after Home in '!!' mode: inputCursor = %d, want 2", m.inputCursor)
+	}
+	m.dispatchKey(tea.KeyPressMsg{Code: tea.KeyLeft})
+	if m.inputCursor != 2 {
+		t.Fatalf("after Left at start of '!!' command: inputCursor = %d, want 2", m.inputCursor)
+	}
+	m.inputCursor = len([]rune(m.input))
+	m.dispatchKey(tea.KeyPressMsg{Code: 'a', Mod: tea.ModCtrl})
+	if m.inputCursor != 2 {
+		t.Fatalf("after Ctrl+A in '!!' mode: inputCursor = %d, want 2", m.inputCursor)
+	}
+
+	// inputPositionAt accounts for left border + inner pad (2) + "!! " (3).
+	textStartCol := 2 + visibleWidth("!! ")
+	if got := m.inputPositionAt(1, textStartCol); got != 2 {
+		t.Fatalf("click at start of '!!' command = %d, want 2", got)
+	}
+	if got := m.inputPositionAt(1, textStartCol+4); got != 6 {
+		t.Fatalf("click after 'echo' in '!!' command = %d, want 6", got)
+	}
+	if got := m.inputPositionAt(1, 2); got != 2 {
+		t.Fatalf("click on '!! ' prefix = %d, want clamped to 2", got)
+	}
+
+	// Single "!" clamping and click offsets.
+	m.input = "!ls"
+	m.inputCursor = 3
+	m.dispatchKey(tea.KeyPressMsg{Code: tea.KeyHome})
+	if m.inputCursor != 1 {
+		t.Fatalf("after Home in '!' mode: inputCursor = %d, want 1", m.inputCursor)
+	}
+	m.dispatchKey(tea.KeyPressMsg{Code: tea.KeyLeft})
+	if m.inputCursor != 1 {
+		t.Fatalf("after Left at start of '!' command: inputCursor = %d, want 1", m.inputCursor)
+	}
+	if got := m.inputPositionAt(1, 2+visibleWidth("! ")+2); got != 3 {
+		t.Fatalf("click at end of '!ls' = %d, want 3", got)
+	}
+
+	// Backspace steps cleanly from "!!" -> "!" -> "".
+	m.input = "!!"
+	m.inputCursor = 2
+	m.dispatchKey(tea.KeyPressMsg{Code: tea.KeyBackspace})
+	if m.input != "!" || m.inputCursor != 1 {
+		t.Fatalf("first Backspace from '!!': input=%q cursor=%d, want '!', 1", m.input, m.inputCursor)
+	}
+	if title := m.inputModeTitle(); title != "shell" {
+		t.Fatalf("after stepping back to '!': title = %q, want shell", title)
+	}
+	m.dispatchKey(tea.KeyPressMsg{Code: tea.KeyBackspace})
+	if m.input != "" || m.inputCursor != 0 {
+		t.Fatalf("second Backspace from '!': input=%q cursor=%d, want '', 0", m.input, m.inputCursor)
+	}
+	if title := m.inputModeTitle(); title != "chat" {
+		t.Fatalf("after stepping back to '': title = %q, want chat", title)
+	}
+}
+
+func TestShellModeMoveCursorVertPreservesDisplayColAndPrefixBound(t *testing.T) {
+	m := newTestModel(&fakeRuntime{}, nil)
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+
+	// Multi-line "!" command: line 0 = "!echo foo" (len 9), line 1 = "echo bar" (len 8).
+	// Line 1 starts at rune index 10.
+	m.input = "!echo foo\necho bar"
+	m.inputCursor = 10 // line 1, col 0 ('e')
+
+	// Up from line 1 col 0 must land at line 0 col 1 (after '!'), never 0.
+	m.moveCursorVert(-1)
+	if m.inputCursor != 1 {
+		t.Fatalf("Up from line 1 col 0 in '!' mode: inputCursor = %d, want 1", m.inputCursor)
+	}
+
+	// Up from line 1 col 5 ('b') lands on line 0 col 6 ('f'), matching visual column.
+	m.inputCursor = 15
+	m.moveCursorVert(-1)
+	if m.inputCursor != 6 {
+		t.Fatalf("Up from line 1 col 5 in '!' mode: inputCursor = %d, want 6", m.inputCursor)
+	}
+
+	// Down from line 0 col 6 ('f') returns to line 1 col 5 ('b').
+	m.moveCursorVert(1)
+	if m.inputCursor != 15 {
+		t.Fatalf("Down from line 0 col 6 in '!' mode: inputCursor = %d, want 15", m.inputCursor)
+	}
+
+	// Multi-line "!!" command with empty command on line 0: "!!\necho bar" (strip=2).
+	m.input = "!!\necho bar"
+	m.inputCursor = 8 // line 1, col 5
+	m.moveCursorVert(-1)
+	if m.inputCursor != 2 {
+		t.Fatalf("Up from line 1 into bare '!!' line 0: inputCursor = %d, want 2", m.inputCursor)
+	}
+	// Down from line 0 col 2 (displayCol 0) lands at line 1 col 0 (rune index 3).
+	m.moveCursorVert(1)
+	if m.inputCursor != 3 {
+		t.Fatalf("Down from '!!' line 0 col 2: inputCursor = %d, want 3", m.inputCursor)
 	}
 }

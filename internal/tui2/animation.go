@@ -95,6 +95,26 @@ func formatElapsed(d time.Duration) string {
 	return strconv.Itoa(secs/60) + ":" + pad2(secs%60)
 }
 
+// formatToolDuration renders a settled tool call's duration with sub-second
+// precision so fast tool calls read accurately instead of showing "0s":
+// <1ms -> "<1ms", <1s -> "<N>ms", <10s -> one-decimal seconds ("1.4s"),
+// >=10s -> formatElapsed ("12s", "1:07").
+func formatToolDuration(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	switch {
+	case d < time.Millisecond:
+		return "<1ms"
+	case d < time.Second:
+		return strconv.FormatInt(d.Milliseconds(), 10) + "ms"
+	case d < 10*time.Second:
+		return formatTurnElapsed(d)
+	default:
+		return formatElapsed(d)
+	}
+}
+
 func pad2(n int) string {
 	if n < 10 {
 		return "0" + strconv.Itoa(n)
