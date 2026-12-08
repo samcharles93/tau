@@ -236,6 +236,99 @@ func TestInputAreaShowsModeDescriptionForEmptyAgentMode(t *testing.T) {
 	}
 }
 
+func TestInputModeSwitchesKeepConstantComposerHeight(t *testing.T) {
+	m := newTestModel(&fakeRuntime{}, nil)
+	m.width = 80
+
+	baseHeight := visualLineCount(m.renderInputArea())
+	if baseHeight != 3 {
+		t.Fatalf("chat composer height = %d, want 3", baseHeight)
+	}
+
+	cases := []struct {
+		name  string
+		setup func(m *model)
+	}{
+		{
+			name: "chat empty",
+			setup: func(m *model) {
+				m.clearInput()
+			},
+		},
+		{
+			name: "Planning empty",
+			setup: func(m *model) {
+				m.clearInput()
+				m.inputModeCommand = "plan"
+			},
+		},
+		{
+			name: "Planning typing",
+			setup: func(m *model) {
+				m.clearInput()
+				m.inputModeCommand = "plan"
+				m.input = "x"
+				m.inputCursor = 1
+			},
+		},
+		{
+			name: "Research empty",
+			setup: func(m *model) {
+				m.clearInput()
+				m.inputModeCommand = "research"
+			},
+		},
+		{
+			name: "/plan trailing space",
+			setup: func(m *model) {
+				m.clearInput()
+				m.input = "/plan "
+				m.inputCursor = len([]rune(m.input))
+			},
+		},
+		{
+			name: "shell (!)",
+			setup: func(m *model) {
+				m.clearInput()
+				m.input = "!"
+				m.inputCursor = 1
+			},
+		},
+		{
+			name: "shell local (!!)",
+			setup: func(m *model) {
+				m.clearInput()
+				m.input = "!!"
+				m.inputCursor = 2
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.setup(m)
+			area := m.renderInputArea()
+			if got := visualLineCount(area); got != baseHeight {
+				t.Fatalf("%s: composer height = %d, want %d:\n%s", tc.name, got, baseHeight, stripANSI(area))
+			}
+			for line := range strings.SplitSeq(stripANSI(area), "\n") {
+				if w := visibleWidth(line); w > m.width {
+					t.Fatalf("%s: line width = %d, want <= %d: %q", tc.name, w, m.width, line)
+				}
+			}
+		})
+	}
+
+	// Narrow width truncation must still never wrap onto a second body row.
+	m.clearInput()
+	m.width = 24
+	m.inputModeCommand = "plan"
+	narrowArea := m.renderInputArea()
+	if got := visualLineCount(narrowArea); got != baseHeight {
+		t.Fatalf("narrow Planning composer height = %d, want %d:\n%s", got, baseHeight, stripANSI(narrowArea))
+	}
+}
+
 func TestAgentModeSubmissionKeepsSyntheticCommandOutOfInputAndHistory(t *testing.T) {
 	rt := &fakeRuntime{}
 	m := newTestModel(rt, nil)

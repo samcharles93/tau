@@ -303,8 +303,11 @@ func (m *model) renderInputArea() string {
 		}
 		body = append(body, rows...)
 	}
-	if desc := m.inputModePlaceholder(); desc != "" {
-		body = append(body, strings.Repeat(" ", prefixWidth)+inputPlaceholderStyle.Render(desc))
+	if desc := m.inputModePlaceholder(); desc != "" && len(body) > 0 {
+		lastIdx := len(body) - 1
+		if rem := innerWidth - visibleWidth(stripANSI(body[lastIdx])); rem > 0 {
+			body[lastIdx] += inputPlaceholderStyle.Render(truncateANSIToWidth(desc, rem, "…"))
+		}
 	}
 
 	title, borderStyle, titleStyle := m.inputModeChrome()
