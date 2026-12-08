@@ -82,6 +82,9 @@ codemode:
   inline_budget_tokens: 1200
   max_tool_calls: 40
   max_concurrency: 3
+  memory_bytes: 33554432
+  max_scripts: 4
+  admission_wait: 15s
   deny_tools:
     - codemode
   keep_declared:
@@ -127,6 +130,15 @@ updates:
 	}
 	if cfg.Codemode.MaxConcurrency != 3 {
 		t.Fatalf("codemode.max_concurrency = %d, want 3", cfg.Codemode.MaxConcurrency)
+	}
+	if cfg.Codemode.MemoryBytes != 33554432 {
+		t.Fatalf("codemode.memory_bytes = %d, want 33554432", cfg.Codemode.MemoryBytes)
+	}
+	if cfg.Codemode.MaxScripts != 4 {
+		t.Fatalf("codemode.max_scripts = %d, want 4", cfg.Codemode.MaxScripts)
+	}
+	if cfg.Codemode.AdmissionWait != 15*time.Second {
+		t.Fatalf("codemode.admission_wait = %v, want 15s", cfg.Codemode.AdmissionWait)
 	}
 	if len(cfg.Codemode.KeepDeclared) != 1 || cfg.Codemode.KeepDeclared[0] != "read" {
 		t.Fatalf("codemode.keep_declared = %v, want [read]", cfg.Codemode.KeepDeclared)
@@ -182,6 +194,111 @@ updates:
 	// Automated parity check: every exported YAML-tagged field on Config
 	// must hold a non-zero value after this round-trip.
 	assertAllExportedYAMLFieldsNonZero(t, cfg)
+}
+
+// TestCodemodeConfigParityRoundTrip tests CodemodeConfig decoder parity,
+// defaults, env overrides, and warnings.
+func TestCodemodeConfigParityRoundTrip(t *testing.T) {
+	var cm CodemodeConfig
+	err := yaml.Unmarshal([]byte(`
+enabled: true
+mode: only
+timeout: 90s
+max_output_tokens: 4000
+inline_budget_tokens: 1200
+max_tool_calls: 40
+max_concurrency: 3
+memory_bytes: 33554432
+max_scripts: 4
+admission_wait: 15s
+deny_tools:
+  - codemode
+keep_declared:
+  - read
+`), &cm)
+	if err != nil {
+		t.Fatalf("Unmarshal() error = %v", err)
+	}
+	checkTrue(t, "enabled", cm.Enabled)
+	checkStr(t, "mode", cm.Mode, "only")
+	checkDurEq(t, "timeout", cm.Timeout, 90*time.Second)
+	checkIntEq(t, "max_output_tokens", cm.MaxOutputTokens, 4000)
+	checkIntEq(t, "inline_budget_tokens", cm.InlineBudgetTokens, 1200)
+	checkIntEq(t, "max_tool_calls", cm.MaxToolCalls, 40)
+	checkIntEq(t, "max_concurrency", cm.MaxConcurrency, 3)
+	if cm.MemoryBytes != 33554432 {
+		t.Errorf("memory_bytes = %d, want 33554432", cm.MemoryBytes)
+	}
+	checkIntEq(t, "max_scripts", cm.MaxScripts, 4)
+	checkDurEq(t, "admission_wait", cm.AdmissionWait, 15*time.Second)
+	assertAllExportedYAMLFieldsNonZero(t, cm)
+
+	var cmCamel CodemodeConfig
+	err = yaml.Unmarshal([]byte(`
+memoryBytes: 16777216
+maxScripts: 5
+admissionWait: 20s
+`), &cmCamel)
+	if err != nil {
+		t.Fatalf("Unmarshal() with camelCase error = %v", err)
+	}
+	if cmCamel.MemoryBytes != 16777216 {
+		t.Errorf("memory_bytes (via memoryBytes) = %d, want 16777216", cmCamel.MemoryBytes)
+	}
+	checkIntEq(t, "max_scripts (via maxScripts)", cmCamel.MaxScripts, 5)
+	checkDurEq(t, "admission_wait (via admissionWait)", cmCamel.AdmissionWait, 20*time.Second)
+
+	var cmBadDur CodemodeConfig
+	if err := yaml.Unmarshal([]byte("admission_wait: wibble\n"), &cmBadDur); err == nil {
+		t.Error("expected error for malformed admission_wait, got nil")
+	}
+
+	defs := (CodemodeConfig{}).WithDefaults()
+	if defs.MemoryBytes != DefaultCodemodeMemoryBytes {
+		t.Errorf("WithDefaults().MemoryBytes = %d, want %d", defs.MemoryBytes, DefaultCodemodeMemoryBytes)
+	}
+	checkIntEq(t, "WithDefaults().MaxScripts", defs.MaxScripts, DefaultCodemodeMaxScripts)
+	checkDurEq(t, "WithDefaults().AdmissionWait", defs.AdmissionWait, DefaultCodemodeAdmissionWait)
+
+	t.Setenv("TAU_CODEMODE_MAX_WORKERS", "")
+	if _, ok := CodemodeMaxWorkersFromEnv(); ok {
+		t.Error("expected ok=false when TAU_CODEMODE_MAX_WORKERS is empty")
+	}
+	t.Setenv("TAU_CODEMODE_MAX_WORKERS", "0")
+	if _, ok := CodemodeMaxWorkersFromEnv(); ok {
+		t.Error("expected ok=false when TAU_CODEMODE_MAX_WORKERS is 0")
+	}
+	t.Setenv("TAU_CODEMODE_MAX_WORKERS", "not-a-num")
+	if _, ok := CodemodeMaxWorkersFromEnv(); ok {
+		t.Error("expected ok=false when TAU_CODEMODE_MAX_WORKERS is non-numeric")
+	}
+	t.Setenv("TAU_CODEMODE_MAX_WORKERS", "6")
+	if got, ok := CodemodeMaxWorkersFromEnv(); !ok || got != 6 {
+		t.Errorf("CodemodeMaxWorkersFromEnv() = (%d, %v), want (6, true)", got, ok)
+	}
+
+	t.Setenv("AI_SDK_CODEMODE_MAX_WORKERS", "3")
+	issues := codemodeWarnings(CodemodeConfig{
+		MemoryBytes:   -1,
+		MaxScripts:    -1,
+		AdmissionWait: -time.Second,
+	})
+	var msgs []string
+	for _, issue := range issues {
+		msgs = append(msgs, issue.Message)
+	}
+	joined := strings.Join(msgs, "\n")
+	for _, want := range []string{
+		"codemode.memory_bytes is negative",
+		"codemode.max_scripts is negative",
+		"codemode.admission_wait is negative",
+		"TAU_CODEMODE_MAX_WORKERS",
+		"AI_SDK_CODEMODE_MAX_WORKERS",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("expected warning containing %q, got:\n%s", want, joined)
+		}
+	}
 }
 
 // TestAgentsConfigParityRoundTrip tests AgentsConfig decoder parity.

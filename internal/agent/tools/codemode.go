@@ -92,6 +92,12 @@ type CodemodeConfig struct {
 	MaxToolCalls int
 	// MaxConcurrency caps in-flight nested calls per script.
 	MaxConcurrency int
+	// MemoryBytes caps the guest VM heap per script.
+	MemoryBytes int64
+	// MaxScripts caps concurrent scripts across the sandbox.
+	MaxScripts int
+	// AdmissionWait caps how long a script queues for a free worker slot.
+	AdmissionWait time.Duration
 	// DenyTools names tools a script may not call.
 	DenyTools []string
 	// DeclareTools names tools that stay declared in the description even
@@ -144,10 +150,25 @@ func codemodeDescription(reg *Registry, cfg CodemodeConfig) string {
 func newCodemodeTool(reg *Registry, cfg CodemodeConfig, factory CodemodePolicyFactory) Tool {
 	description := codemodeDescription(reg, cfg)
 
+	memoryBytes := cfg.MemoryBytes
+	if memoryBytes <= 0 {
+		memoryBytes = codemode.DefaultMemoryBytes
+	}
+	executions := cfg.MaxScripts
+	if executions <= 0 {
+		executions = codemode.DefaultExecutions
+	}
+	admissionWait := cfg.AdmissionWait
+	if admissionWait <= 0 {
+		admissionWait = codemode.DefaultAdmissionWait
+	}
 	sandbox := codemode.New(nil, codemode.Config{
 		Timeout:        cfg.Timeout,
 		MaxCalls:       cfg.MaxToolCalls,
 		MaxConcurrency: cfg.MaxConcurrency,
+		MemoryBytes:    memoryBytes,
+		Executions:     executions,
+		AdmissionWait:  admissionWait,
 	})
 	stores := &codemodeStores{values: make(map[string]map[string]json.RawMessage)}
 
@@ -179,6 +200,14 @@ func newCodemodeTool(reg *Registry, cfg CodemodeConfig, factory CodemodePolicyFa
 			OnCall:          codemodeProgress(ui),
 		})
 		if err != nil {
+			if errors.Is(err, codemode.ErrNoCapacity) {
+				//nolint:nilerr // folded into an in-band tool error so the model can retry once the other script finishes
+				return Result{
+					Content:   "codemode call failed: another script is still running and no worker slot became free (" + err.Error() + ")",
+					IsError:   true,
+					ErrorKind: "codemode_no_capacity",
+				}, nil
+			}
 			// A malformed or oversized script is the model's problem to fix, so
 			// it comes back as a tool error rather than a Go error.
 			//nolint:nilerr // folded into the in-band rejection so the model sees a retryable message
@@ -218,7 +247,7 @@ func newCodemodeTool(reg *Registry, cfg CodemodeConfig, factory CodemodePolicyFa
 				"properties": {
 					"code": {
 						"type": "string",
-						"description": "JavaScript to run. The body of an async function: await and return both work. Optional first line: // @options: {\"max_output_tokens\": 2000, \"timeout_ms\": 60000}"
+						"description": "JavaScript to run. The body of an async function: await and return both work. Optional first line only (placing it on any later line is an error): // @options: {\"max_output_tokens\": 2000, \"timeout_ms\": 60000}"
 					}
 				},
 				"required": ["code"]
