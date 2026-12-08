@@ -32,6 +32,34 @@ type CodemodeCall struct {
 	Error      string `json:"error,omitempty"`
 }
 
+// Line renders the call as one line: status glyph, name, duration, and the
+// error when there is one. Live progress and the expanded tool box both use
+// this, so what streams past while a script runs matches what stays on screen
+// afterwards.
+func (c CodemodeCall) Line() string {
+	glyph := "✓"
+	switch c.Status {
+	case "error":
+		glyph = "✗"
+	case "cancelled":
+		glyph = "⊘"
+	}
+	line := fmt.Sprintf("%s %s (%dms)", glyph, c.Name, c.DurationMs)
+	if c.Error != "" {
+		line += ": " + firstLineOf(c.Error)
+	}
+	return line
+}
+
+// firstLineOf keeps a multi-line tool error to its first line, so one failing
+// call can't swamp a row or the progress stream.
+func firstLineOf(s string) string {
+	if before, _, ok := strings.Cut(s, "\n"); ok {
+		return strings.TrimSpace(before)
+	}
+	return strings.TrimSpace(s)
+}
+
 // NestedCallPolicy is how the codemode tool reaches a tool the current turn is
 // allowed to use. The coordinator supplies it, so a call made from a script
 // passes the same permission filter and plugin hooks as a call made by the
@@ -122,10 +150,6 @@ func newCodemodeTool(reg *Registry, cfg CodemodeConfig, factory CodemodePolicyFa
 		MaxConcurrency: cfg.MaxConcurrency,
 	})
 	stores := &codemodeStores{values: make(map[string]map[string]json.RawMessage)}
-	denied := make(map[string]bool, len(cfg.DenyTools))
-	for _, name := range cfg.DenyTools {
-		denied[name] = true
-	}
 
 	exec := func(ctx context.Context, params json.RawMessage, ui UIBridge) (Result, error) {
 		var args struct {
@@ -147,11 +171,12 @@ func newCodemodeTool(reg *Registry, cfg CodemodeConfig, factory CodemodePolicyFa
 
 		// The callable set is rebuilt per call so plugin tools that arrived or
 		// left since the last turn are reachable, and denied tools aren't.
-		sandbox.SetTools(codemodeCallableTools(reg, policy, denied))
+		sandbox.SetTools(codemodeCallableTools(reg, policy, cfg.DenyTools))
 
 		res, err := sandbox.Execute(ctx, args.Code, codemode.ExecOptions{
 			Store:           stores.get(sessionID),
 			MaxOutputTokens: cfg.MaxOutputTokens,
+			OnCall:          codemodeProgress(ui),
 		})
 		if err != nil {
 			// A malformed or oversized script is the model's problem to fix, so
@@ -232,7 +257,11 @@ func codemodeDeclaredTools(reg *Registry, cfg CodemodeConfig) []codemode.ToolSpe
 
 // codemodeCallableTools returns every tool a script may call, routed through
 // the policy so the coordinator keeps deciding what is allowed.
-func codemodeCallableTools(reg *Registry, policy NestedCallPolicy, denied map[string]bool) []codemode.ToolSpec {
+func codemodeCallableTools(reg *Registry, policy NestedCallPolicy, denyList []string) []codemode.ToolSpec {
+	denied := make(map[string]bool, len(denyList))
+	for _, name := range denyList {
+		denied[name] = true
+	}
 	var specs []codemode.ToolSpec
 	for _, tool := range reg.All() {
 		name := tool.Schema.Name
@@ -263,6 +292,24 @@ func codemodeSpec(tool Tool, policy NestedCallPolicy) codemode.ToolSpec {
 		return policy.Call(ctx, tool.Schema.Name, args)
 	}
 	return spec
+}
+
+// codemodeProgress streams one line per nested call into the frontend while
+// the script runs, so the row stays alive instead of freezing until it
+// returns. The calls happen on worker goroutines; the bridge's Log publishes
+// on the event bus, which serialises them.
+func codemodeProgress(ui UIBridge) func(codemode.Call) {
+	if ui == nil {
+		return nil
+	}
+	return func(call codemode.Call) {
+		ui.Log(CodemodeCall{
+			Name:       call.Name,
+			Status:     string(call.Status),
+			DurationMs: call.Duration.Milliseconds(),
+			Error:      call.Error,
+		}.Line())
+	}
 }
 
 // codemodeDetails summarises an execution for the frontend.

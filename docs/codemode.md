@@ -81,6 +81,18 @@ before the script runs.
 | `searchTools(query, {limit})` | Ranks callable tools by relevance, default limit 8. Plugin and MCP tools are not declared in the description, so this is how a script finds them. |
 | `describeTool(name)` | A tool's description and its TypeScript declaration. |
 
+### Live progress
+
+While a script runs, each nested call reports one line as it finishes, so the tool row stays alive instead of freezing until the script returns:
+
+```
+✓ read (3ms)
+✓ read (5ms)
+✗ shell (30ms): command not allowed
+```
+
+The same lines appear in the expanded tool box afterwards, so what streamed past matches what stays on screen. A call still running when the script ends or is cancelled isn't streamed (the tool call has already returned), but it is listed as `cancelled` in the result.
+
 ### The result
 
 The output starts with `Script completed in 1.2s` or `Script failed in 0.3s`, followed by each text item (`==> text 1/2

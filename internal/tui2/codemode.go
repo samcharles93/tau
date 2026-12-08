@@ -46,34 +46,8 @@ func codemodeBody(d tools.CodemodeDetails) []string {
 	if len(d.Calls) > 0 {
 		lines = append(lines, "", "calls:")
 		for _, call := range d.Calls {
-			lines = append(lines, "  "+codemodeCallLine(call))
+			lines = append(lines, "  "+call.Line())
 		}
 	}
 	return lines
-}
-
-// codemodeCallLine renders one nested call: status glyph, name, duration, and
-// the error when there is one.
-func codemodeCallLine(call tools.CodemodeCall) string {
-	glyph := "✓"
-	switch call.Status {
-	case "error":
-		glyph = "✗"
-	case "cancelled":
-		glyph = "⊘"
-	}
-	line := fmt.Sprintf("%s %s (%dms)", glyph, call.Name, call.DurationMs)
-	if call.Error != "" {
-		line += ": " + firstLine(call.Error)
-	}
-	return line
-}
-
-// firstLine keeps a multi-line tool error to its first line, so one failing
-// call can't push the rest of the call list off the box.
-func firstLine(s string) string {
-	if before, _, ok := strings.Cut(s, "\n"); ok {
-		return strings.TrimSpace(before)
-	}
-	return strings.TrimSpace(s)
 }

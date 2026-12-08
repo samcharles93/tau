@@ -90,6 +90,14 @@ type ExecOptions struct {
 	// MaxOutputTokens is recorded for the caller's formatter. The sandbox
 	// itself does not truncate to a token budget, only to its character cap.
 	MaxOutputTokens int
+	// OnCall, when set, is called once per nested tool call as that call
+	// finishes, with its outcome. Calls run concurrently, so it may be called
+	// from several goroutines at once and must be safe for that.
+	//
+	// A call still running when the execution ends is not reported here: the
+	// execution has already returned by then. It is still reported as
+	// cancelled in Result.Calls, which is the authoritative record.
+	OnCall func(Call)
 }
 
 // OutputItem is one item of a script's output, in the order it was produced.

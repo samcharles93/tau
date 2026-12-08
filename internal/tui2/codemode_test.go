@@ -84,3 +84,16 @@ func TestCodemodeResultTextFallsBackWithoutDetails(t *testing.T) {
 		t.Fatalf("expanded text should put the script first and the output last, got %q", got)
 	}
 }
+
+// codemodeTestDetails is a finished codemode execution, for the rendering tests.
+func codemodeTestDetails() tools.CodemodeDetails {
+	return tools.CodemodeDetails{
+		Script:     "const xs = await Promise.all(files.map(f => tools.read({path: f})));",
+		DurationMs: 1870,
+		Calls: []tools.CodemodeCall{
+			{Name: "read", Status: "ok", DurationMs: 3},
+			{Name: "read", Status: "ok", DurationMs: 5},
+			{Name: "shell", Status: "error", DurationMs: 30, Error: "blocked by plugin"},
+		},
+	}
+}
