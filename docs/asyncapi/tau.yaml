@@ -510,10 +510,27 @@ components:
                     type: string
                 system_prompt:
                     type: string
+                tool_calls:
+                    description: ToolCalls and ToolErrors count tool executions completed in the session.
+                    type: integer
+                tool_errors:
+                    type: integer
                 tools:
                     items:
                         $ref: '#/components/schemas/ChatToolDef'
                     type: array
+                total_cost:
+                    description: |-
+                        TotalCost accumulates the USD cost of every LLM call in the session,
+                        computed per call with the model pricing active at the time of that call.
+                    type: number
+                total_usage:
+                    $ref: '#/components/schemas/ChatUsage'
+                    description: |-
+                        TotalUsage accumulates token usage across every LLM call in the session
+                        (including intermediate tool-calling iterations and turns persisted before
+                        --resume). Unlike LastUsage, it is never cleared on BeginTurn, CancelTurn,
+                        or FailTurn.
                 updated_at:
                     format: date-time
                     type: string
@@ -525,6 +542,7 @@ components:
                 - status
                 - messages
                 - last_usage
+                - total_usage
                 - created_at
                 - updated_at
             type: object
@@ -848,6 +866,8 @@ components:
             properties:
                 requested_at:
                     format: date-time
+                    type: string
+                session_id:
                     type: string
             required:
                 - requested_at
