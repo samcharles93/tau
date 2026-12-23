@@ -25,13 +25,6 @@ const (
 // trailing reset (the bar lives inside a Box background).
 func statusGrey(s string) string { return termkit.FgOnly(s, termkit.ColorGrey) }
 
-// joinSegs renders a group to (styled, plain). The plain form carries no ANSI so
-// it can be measured directly with uniseg/VisibleWidth; the styled form is what
-// gets emitted.
-func joinSegs(segs []statusSeg) (styled, plain string) {
-	return taui.JoinStatusLineSegs(segs, statusGrey)
-}
-
 // renderStatusBar lays out an identity group pinned left and a live-metrics group
 // right-justified to width. Width is measured on PLAIN text (never styled output)
 // so ANSI never inflates the budget. The assembled line never exceeds width and

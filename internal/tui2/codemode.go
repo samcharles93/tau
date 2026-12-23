@@ -34,26 +34,6 @@ func codemodeRollup(d tools.CodemodeDetails) string {
 	return fmt.Sprintf("%d calls, %.1fs", len(d.Calls), float64(d.DurationMs)/1000)
 }
 
-// codemodeBody renders the script and its nested calls for the expanded tool
-// box. The result text follows it, so a user reading a failure sees which call
-// failed before the output that came back.
-func codemodeBody(d tools.CodemodeDetails) []string {
-	var lines []string
-	if script := strings.TrimSpace(d.Script); script != "" {
-		lines = append(lines, "script:")
-		for line := range strings.SplitSeq(script, "\n") {
-			lines = append(lines, "  "+line)
-		}
-	}
-	if len(d.Calls) > 0 {
-		lines = append(lines, "", "calls:")
-		for _, call := range d.Calls {
-			lines = append(lines, "  "+call.Line())
-		}
-	}
-	return lines
-}
-
 // renderCodemodeExpanded renders a finished codemode call for the expanded
 // single-layer tool box: a dim "script:" label with syntax-highlighted JS
 // (2-space indented, falling back to plain 2-space indent when mdCache is

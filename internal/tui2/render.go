@@ -281,28 +281,11 @@ func scrollWindow(selected, n, window int) (start, end int) {
 	return start, start + size
 }
 
-// renderCompletions draws the dropdown: a scrolling window (so a selection
-// past the visible window is never invisible/unreachable), group headers,
-// a chevron + bold-highlighted matched characters on the selected row, and
-// a description column aligned across the visible rows. Mirrors
-// pkg/taui/completions.go's Render.
-//
-// The selected row's description is additionally wrapped in full beneath
-// it whenever the single-line column layout would otherwise truncate it
-// with an ellipsis - description text (e.g. a skill's SKILL.md summary) is
-// often the deciding information for that row, so the highlighted item
-// must always be readable in full, not just the ones short enough to fit
-// the shared column.
-func renderCompletions(rows []compRow, selected, width int) string {
-	lines, _ := renderCompletionsLines(rows, selected, width)
-	return strings.Join(lines, "\n")
-}
-
 // renderCompletionsLines renders the visible completion rows and returns a
 // parallel rowForLine slice mapping each rendered line back to its index in
 // rows (-1 for group headers and overflow indicators). Shared by
-// renderCompletions and listPicker.renderLayout so palette click hit-testing
-// matches rendered rows directly.
+// listPicker.renderLayout so palette click hit-testing matches rendered rows
+// directly.
 func renderCompletionsLines(rows []compRow, selected, width int) (out []string, rowForLine []int) {
 	start, end := scrollWindow(selected, len(rows), 10)
 

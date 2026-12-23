@@ -6,49 +6,6 @@ import (
 	"time"
 )
 
-// --- thinkingDots ---
-
-func TestThinkingDotsThreeFrameSequence(t *testing.T) {
-	// Frame 0 → "●", frame 6 → "●●", frame 12 → "●●●", frame 18 → "●" (wrap).
-	want := []string{"●", "●●", "●●●"}
-	for i := range 3 {
-		got := thinkingDots(i * thinkingDotFrameTicks)
-		if got != want[i] {
-			t.Errorf("thinkingDots(%d) = %q, want %q", i*thinkingDotFrameTicks, got, want[i])
-		}
-	}
-}
-
-func TestThinkingDotsWraps(t *testing.T) {
-	// After three frames, it should wrap back to the first.
-	first := thinkingDots(0)
-	wrapped := thinkingDots(3 * thinkingDotFrameTicks)
-	if first != wrapped {
-		t.Errorf("thinkingDots did not wrap: %q vs %q", first, wrapped)
-	}
-}
-
-func TestThinkingDotsStableWithinTickWindow(t *testing.T) {
-	// Within a single thinkingDotFrameTicks window, the dot frame must not
-	// change, so the dot count doesn't flicker frame-to-frame.
-	a := thinkingDots(0)
-	for i := 1; i < thinkingDotFrameTicks; i++ {
-		if got := thinkingDots(i); got != a {
-			t.Fatalf("thinkingDots changed within tick window at frame %d: %q vs %q", i, got, a)
-		}
-	}
-}
-
-func TestThinkingDotsNegativeFrame(t *testing.T) {
-	// Negative frame values must index safely, never panic.
-	if got := thinkingDots(-1); got == "" {
-		t.Fatal("negative frame produced empty string")
-	}
-	if got := thinkingDots(-999999); got == "" {
-		t.Fatal("large negative frame produced empty string")
-	}
-}
-
 // --- formatElapsed ---
 
 func TestFormatElapsed(t *testing.T) {

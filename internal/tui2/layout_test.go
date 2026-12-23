@@ -1,7 +1,6 @@
 package tui2
 
 import (
-	"reflect"
 	"strings"
 	"testing"
 
@@ -9,68 +8,6 @@ import (
 
 	tauchat "github.com/samcharles93/tau/internal/chat"
 )
-
-func TestInterposeBlankLines(t *testing.T) {
-	tests := []struct {
-		name  string
-		lines []string
-		count int
-		want  []string
-	}{
-		{
-			name:  "zero count returns original",
-			lines: []string{"a", "b", "c"},
-			count: 0,
-			want:  []string{"a", "b", "c"},
-		},
-		{
-			name:  "negative count returns original",
-			lines: []string{"a", "b"},
-			count: -1,
-			want:  []string{"a", "b"},
-		},
-		{
-			name:  "single line returns original",
-			lines: []string{"only"},
-			count: 2,
-			want:  []string{"only"},
-		},
-		{
-			name:  "nil slice returns nil",
-			lines: nil,
-			count: 1,
-			want:  nil,
-		},
-		{
-			name:  "one blank between two lines",
-			lines: []string{"a", "b"},
-			count: 1,
-			want:  []string{"a", "", "b"},
-		},
-		{
-			name:  "two blanks between three lines",
-			lines: []string{"a", "b", "c"},
-			count: 2,
-			want:  []string{"a", "", "", "b", "", "", "c"},
-		},
-		{
-			name:  "three blanks between two lines",
-			lines: []string{"x", "y"},
-			count: 3,
-			want:  []string{"x", "", "", "", "y"},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := interposeBlankLines(tt.lines, tt.count)
-			if !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("interposeBlankLines(%v, %d) = %v, want %v",
-					tt.lines, tt.count, got, tt.want)
-			}
-		})
-	}
-}
 
 func TestLayoutConstants(t *testing.T) {
 	// Prove the constants carry the values they were designed for.

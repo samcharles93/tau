@@ -13,6 +13,11 @@ import (
 	"github.com/samcharles93/tau/internal/config"
 )
 
+func renderCompletions(rows []compRow, selected, width int) string {
+	lines, _ := renderCompletionsLines(rows, selected, width)
+	return strings.Join(lines, "\n")
+}
+
 // modelsFor builds a test model with a fixed, deterministic set of available
 // models - argument completion (/model <partial>) is used throughout these
 // tests instead of command-name completion because the command table

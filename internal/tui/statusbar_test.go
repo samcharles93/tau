@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/samcharles93/tau/pkg/taui"
 	"github.com/samcharles93/tau/pkg/taui/termkit"
 )
 
@@ -20,7 +21,7 @@ func TestJoinSegs_UsesTermkitGreyDefault(t *testing.T) {
 	termkit.ForceColor()
 	t.Cleanup(termkit.DisableColor)
 
-	styled, plain := joinSegs([]statusSeg{{Text: "a"}, {Text: "b"}})
+	styled, plain := taui.JoinStatusLineSegs([]statusSeg{{Text: "a"}, {Text: "b"}}, statusGrey)
 	if plain != "a · b" {
 		t.Fatalf("plain = %q, want %q", plain, "a · b")
 	}

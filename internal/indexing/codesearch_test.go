@@ -2,6 +2,7 @@ package indexing
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -110,7 +111,7 @@ func TestManagerCandidatesIncludeFilesChangedSinceSnapshot(t *testing.T) {
 	if err := m.ensureSchema(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.setState(context.Background(), "ready", indexedAt, ""); err != nil {
+	if err := setTestIndexState(context.Background(), m, "ready", indexedAt, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -246,4 +247,26 @@ func runGit(t *testing.T, dir string, args ...string) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("git %v: %v: %s", args, err, out)
 	}
+}
+
+func setTestIndexState(ctx context.Context, m *Manager, status string, indexedAt time.Time, lastError string) error {
+	db, err := openIndexDB(m.dbPath)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	indexed := ""
+	if !indexedAt.IsZero() {
+		indexed = indexedAt.Format(time.RFC3339Nano)
+	}
+	_, err = db.ExecContext(ctx, `INSERT INTO workspace_indexes (root, index_path, status, indexed_at, last_error, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(root) DO UPDATE SET index_path=excluded.index_path, status=excluded.status,
+		indexed_at=excluded.indexed_at, last_error=excluded.last_error, updated_at=excluded.updated_at,
+		generation=workspace_indexes.generation + CASE WHEN excluded.status = 'ready' THEN 1 ELSE 0 END`,
+		m.root, m.indexPath, status, indexed, lastError, time.Now().UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		return fmt.Errorf("write workspace index metadata: %w", err)
+	}
+	return nil
 }

@@ -136,7 +136,8 @@ func TestBareProviderCommandOpensSharedSelector(t *testing.T) {
 	if m.palette == nil || m.palette.kind != paletteProviders {
 		t.Fatal("expected bare /provider to open provider selector")
 	}
-	if out := stripANSI(m.renderPaletteOverlay()); !strings.Contains(out, "Search") {
+	rendered, _, _, _, _ := m.paletteLayout()
+	if out := stripANSI(rendered); !strings.Contains(out, "Search") {
 		t.Fatalf("provider selector missing shared search field:\n%s", out)
 	}
 }
@@ -308,7 +309,8 @@ func TestPaletteRenderShowsSearchAndCleanCommandLabels(t *testing.T) {
 		m.dispatchKey(charKey(r))
 	}
 
-	out := stripANSI(m.renderPaletteOverlay())
+	rendered, _, _, _, _ := m.paletteLayout()
+	out := stripANSI(rendered)
 	if !strings.Contains(out, "Search  clear") {
 		t.Fatalf("render missing search field:\n%s", out)
 	}

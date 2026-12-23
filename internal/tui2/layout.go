@@ -21,22 +21,3 @@ const (
 	toolBoxPadLeftRight    = 1
 	spacingBetweenToolRows = 0 // gap between per-tool rows inside a group
 )
-
-// interposeBlankLines inserts count blank strings between each element of
-// lines, used only in the presentation layer to create vertical spacing
-// without mutating persisted content.
-func interposeBlankLines(lines []string, count int) []string {
-	if count <= 0 || len(lines) <= 1 {
-		return lines
-	}
-	out := make([]string, 0, len(lines)+(len(lines)-1)*count)
-	for i, l := range lines {
-		if i > 0 {
-			for range count {
-				out = append(out, "")
-			}
-		}
-		out = append(out, l)
-	}
-	return out
-}

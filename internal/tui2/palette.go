@@ -231,11 +231,6 @@ func paletteOverlayWidth(termWidth int) int {
 	return min(w, max(termWidth-2, 4))
 }
 
-func (m *model) renderPaletteOverlay() string {
-	rendered, _, _, _, _ := m.paletteLayout()
-	return rendered
-}
-
 // paletteLayout computes the rendered palette box, its centered origin, the
 // current filtered rows, and the box-line-to-row index map. Shared by
 // compositePaletteOverlay and handlePaletteClick so render and hit-testing

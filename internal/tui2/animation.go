@@ -60,28 +60,6 @@ func (m *model) toolFlashing(id string) bool {
 // acknowledgment stays up (~2s) before settling back to Ready (#251).
 const doneTicks = 25
 
-// thinkingDotFrames are the three animation frames for the working indicator:
-// a single dot, two dots, three dots, then repeat.
-var thinkingDotFrames = [...]string{
-	"●",
-	"●●",
-	"●●●",
-}
-
-// thinkingDotFrameTicks is how many 80ms spinner ticks each dot frame stays
-// visible before advancing. At 6 ticks per frame, each visual frame lasts
-// ~480ms, giving a calm, unhurried pulse.
-const thinkingDotFrameTicks = 6
-
-// thinkingDots returns the dot frame for a given spinnerFrame index, advancing
-// every thinkingDotFrameTicks ticks and wrapping through the three frames.
-// Pure and total - safe for any int input, including negative values.
-func thinkingDots(frame int) string {
-	index := frame / thinkingDotFrameTicks
-	n := len(thinkingDotFrames)
-	return thinkingDotFrames[((index%n)+n)%n]
-}
-
 // formatElapsed renders a running duration compactly: whole seconds under a
 // minute ("4s"), then "m:ss" ("1:07") beyond. Sub-second waits show "0s" so
 // the clock is present from the first frame rather than blinking in late.
